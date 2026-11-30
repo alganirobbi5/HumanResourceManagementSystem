@@ -180,8 +180,9 @@ class LeaveQuotaService
             $stmt->execute([(int)$employeeId]);
             if ($stmt->fetch()) {
                 $this->pdo->prepare('UPDATE ' . $table . ' SET ' . $schema['remaining'] .
-                    ' = GREATEST(0, ' . $schema['remaining'] . ' - ?) WHERE employee_id = ?')
-                    ->execute(array($days, (int)$employeeId));
+                    ' = GREATEST(0, ' . $schema['remaining'] . ' - ?), ' . $schema['total'] .
+                    ' = GREATEST(0, ' . $schema['total'] . ' - ?) WHERE employee_id = ?')
+                    ->execute(array($days, $days, (int)$employeeId));
             }
             $this->syncDeductLeaveBalance($employeeId, $days);
             $this->pdo->commit();
@@ -213,7 +214,24 @@ class LeaveQuotaService
                      SET entitled_days = GREATEST(used_days, entitled_days - ?), updated_at = NOW()
                      WHERE id = ?'
                 )->execute(array((float)$days, (int)$row['id']));
+                return;
             }
+            $insertColumns = 'employee_id, leave_type, entitlement_year, entitled_days, used_days';
+            $insertValues = array(
+                (int)$employeeId,
+                Config::LEAVE_TYPE_DEFAULT,
+                $year,
+                max(0, (float)Config::LEAVE_ENTITLEMENT_DEFAULT - (float)$days),
+                0
+            );
+            if ($this->hasColumn('leave_balances', 'company_id')) {
+                $insertColumns .= ', company_id';
+                $insertValues[] = null;
+            }
+            $this->pdo->prepare(
+                'INSERT INTO leave_balances (' . $insertColumns . ') VALUES (' .
+                implode(', ', array_fill(0, count($insertValues), '?')) . ')'
+            )->execute($insertValues);
         } catch (PDOException $e) {
             // Tabel leave_balances opsional; jangan gagalkan update kuota legacy.
         }
