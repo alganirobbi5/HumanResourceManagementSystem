@@ -53,26 +53,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         if ($hasEmail) {
-            $updated = false;
             if ($user['employee_id']) {
                 $col = $pdo->query("SHOW COLUMNS FROM employees LIKE 'email'");
                 if ($col && $col->fetch()) {
                     $stmt = $pdo->prepare('UPDATE employees SET email = ? WHERE id = ?');
                     $stmt->execute(array($email, (int)$user['employee_id']));
-                    $updated = true;
                     $updatedIn = 'employees';
                 }
             }
-            if (!$updated) {
-                $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'email'");
-                if ($col && $col->fetch()) {
-                    $stmt = $pdo->prepare('UPDATE users SET email = ? WHERE id = ?');
-                    $stmt->execute(array($email, (int)$user['id']));
-                    $updated = true;
+            $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'email'");
+            if ($col && $col->fetch()) {
+                $stmt = $pdo->prepare('UPDATE users SET email = ? WHERE id = ?');
+                $stmt->execute(array($email, (int)$user['id']));
+                if ($updatedIn === '') {
                     $updatedIn = 'users';
                 }
             }
-            if (!$updated) {
+            if ($updatedIn === '') {
                 Json::error('Kolom email belum tersedia pada database', 500);
             }
         }
@@ -198,7 +195,23 @@ if ($isHr && !$employee_id_from_client) {
         $pdo = DBConnection::pdo();
         $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'email'");
         if ($col && $col->fetch()) {
-            $stmt = $pdo->prepare('SELECT email FROM users WHERE id = ? LIMIT 1');
+            $stmt = $pdo->prepare(
+                'SELECT u.email AS user_email, e.email AS employee_email
+                 FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+                 WHERE u.id = ? LIMIT 1'
+            );
+            $stmt->execute(array((int)$user['id']));
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row) {
+                $email = $row['user_email'] !== null && $row['user_email'] !== ''
+                    ? $row['user_email']
+                    : $row['employee_email'];
+            }
+        } else {
+            $stmt = $pdo->prepare(
+                'SELECT e.email FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+                 WHERE u.id = ? LIMIT 1'
+            );
             $stmt->execute(array((int)$user['id']));
             $row = $stmt->fetch(PDO::FETCH_ASSOC);
             $email = $row ? $row['email'] : null;

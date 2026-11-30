@@ -26,17 +26,26 @@ try {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $col = $pdo->query("SHOW COLUMNS FROM employees LIKE 'email'");
-    if ($col && $col->fetch() && $user['employee_id']) {
-        $stmt = $pdo->prepare('UPDATE employees SET email = ? WHERE id = ?');
-        $stmt->execute(array($email, (int)$user['employee_id']));
-    } else {
-        $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'email'");
-        if (!$col || !$col->fetch()) {
-            Json::error('Kolom email belum tersedia pada database', 500);
+    $tersimpan = false;
+    $employeeId = (int)(isset($user['employee_id']) ? $user['employee_id'] : 0);
+    if ($employeeId > 0) {
+        $col = $pdo->query("SHOW COLUMNS FROM employees LIKE 'email'");
+        if ($col && $col->fetch()) {
+            $stmt = $pdo->prepare('UPDATE employees SET email = ? WHERE id = ?');
+            $stmt->execute(array($email, $employeeId));
+            $tersimpan = true;
         }
+    }
+
+    $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'email'");
+    if ($col && $col->fetch()) {
         $stmt = $pdo->prepare('UPDATE users SET email = ? WHERE id = ?');
         $stmt->execute(array($email, (int)$user['id']));
+        $tersimpan = true;
+    }
+
+    if (!$tersimpan) {
+        Json::error('Kolom email belum tersedia pada database', 500);
     }
 
     Json::ok('Email profil berhasil disimpan', array('email' => $email));
