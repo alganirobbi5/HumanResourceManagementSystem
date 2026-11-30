@@ -14,8 +14,9 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/LeaveQuotaService.php';
+require_once __DIR__ . '/../service/LeaveQuotaLogService.php';
 
-Auth::requireApiHr();
+$user = Auth::requireApiHr();
 
 $data = Json::readRequest();
 $ids = array();
@@ -31,6 +32,7 @@ $mode = isset($data['mode']) ? strtolower(trim((string)$data['mode'])) : 'tambah
 if ($mode !== 'kurang') {
     $mode = 'tambah';
 }
+$reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
 
 if (!$ids || (float)$days <= 0) {
     Json::error('Karyawan dan jumlah hari wajib diisi', 400);
@@ -49,17 +51,33 @@ try {
         }
     }
     $service = new LeaveQuotaService(DBConnection::get());
+    $logService = new LeaveQuotaLogService(DBConnection::get());
+    $actorName = isset($user['display_name']) && trim((string)$user['display_name']) !== ''
+        ? $user['display_name']
+        : $user['username'];
     foreach ($ids as $id) {
+        $before = $logService->snapshot($id);
         if ($mode === 'kurang') {
             $service->deductDays($id, $days);
         } else {
             $service->addDays($id, $days);
         }
+        $after = $logService->snapshot($id, $before['source'], $before['year']);
+        $logService->record(
+            $logService->resolveCompanyId($companyId, $id),
+            $id,
+            $mode === 'kurang' ? 'reduce' : 'add',
+            $days,
+            $before,
+            $after,
+            $reason,
+            $actorName
+        );
     }
     Json::ok($mode === 'kurang'
         ? 'Kuota cuti berhasil dikurangi'
         : 'Kuota cuti berhasil ditambahkan',
-        array('updated' => count($ids), 'mode' => $mode));
+        array('updated' => count($ids), 'mode' => $mode, 'reason' => $reason));
 } catch (InvalidArgumentException $e) {
     Json::error('Karyawan dan jumlah hari tidak valid', 422);
 } catch (RuntimeException $e) {

@@ -23,6 +23,12 @@ try {
 
     $fields = 'n.id, n.subject AS title, n.description AS message, n.notice_date AS created_at,
                COALESCE(c.company_name, "Semua Perusahaan") AS company_name';
+    $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'announcement_number'");
+    if ($col && $col->fetch()) {
+        $fields .= ', COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number';
+    } else {
+        $fields .= ', CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD") AS announcement_number';
+    }
     $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'attachment'");
     if ($col && $col->fetch()) {
         $fields .= ', n.attachment';

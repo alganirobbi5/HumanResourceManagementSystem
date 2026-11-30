@@ -62,6 +62,32 @@ if ($companyId !== null) {
     $params[] = (int)$companyId;
 }
 
+$page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : 1;
+$limit = isset($_GET['limit']) ? min(100, max(1, (int)$_GET['limit'])) : 10;
+$offset = ($page - 1) * $limit;
+
+$search = '';
+foreach (array('search', 'nama') as $key) {
+    if (isset($_GET[$key]) && trim((string)$_GET[$key]) !== '') {
+        $search = trim((string)$_GET[$key]);
+        break;
+    }
+}
+if ($search !== '') {
+    $keyword = '%' . $search . '%';
+    $where .= ' AND (e.first_name LIKE ? OR e.last_name LIKE ? OR e.user_name LIKE ? OR l.type LIKE ?)';
+    $params[] = $keyword;
+    $params[] = $keyword;
+    $params[] = $keyword;
+    $params[] = $keyword;
+}
+$date = isset($_GET['date']) ? trim((string)$_GET['date']) : '';
+if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+    $where .= ' AND l.leave_from <= ? AND l.leave_to >= ?';
+    $params[] = $date;
+    $params[] = $date;
+}
+
 // Kolom opsional; tetap kompatibel jika migrasi belum dijalankan.
 $hasReason = false;
 $hasComment = false;
@@ -80,15 +106,34 @@ if ($hasReason) $extra .= ", l.reason AS alasan";
 if ($hasComment) $extra .= ", l.comment";
 
 $leaderJoin = '';
-foreach (array('leader_user_id', 'approved_by_user_id', 'approved_by_name', 'catatan_leader', 'decided_at') as $column) {
+$hasCategory = false;
+foreach (array(
+    'leader_user_id', 'approved_by_user_id', 'approved_by_name', 'catatan_leader', 'decided_at',
+    'leave_category', 'start_time', 'end_time', 'total_leave'
+) as $column) {
     try {
         $col = $pdo->query("SHOW COLUMNS FROM leaves LIKE '" . $column . "'");
         if ($col && $col->fetch() !== false) {
             $extra .= ', l.' . $column;
+            if ($column === 'leave_category') {
+                $hasCategory = true;
+            }
         }
     } catch (PDOException $e) {
         // Kolom opsional: abaikan bila belum tersedia.
     }
+}
+
+$category = '';
+foreach (array('category', 'leave_category') as $key) {
+    if (isset($_GET[$key]) && trim((string)$_GET[$key]) !== '') {
+        $category = trim((string)$_GET[$key]);
+        break;
+    }
+}
+if ($category !== '' && strcasecmp($category, 'Semua') !== 0 && $hasCategory) {
+    $where .= ' AND l.leave_category = ?';
+    $params[] = $category;
 }
 try {
     $col = $pdo->query("SHOW COLUMNS FROM leaves LIKE 'leader_user_id'");
@@ -115,7 +160,17 @@ $query = "SELECT
           LEFT JOIN employees e ON e.id = l.employee_id
           $leaderJoin
           $where
-          ORDER BY l.id DESC";
+          ORDER BY l.id DESC
+          LIMIT $limit OFFSET $offset";
+
+$countStmt = $pdo->prepare(
+    "SELECT COUNT(*) FROM leaves l
+     LEFT JOIN employees e ON e.id = l.employee_id
+     $leaderJoin
+     $where"
+);
+$countStmt->execute($params);
+$total = (int)$countStmt->fetchColumn();
 
 $stmt = $pdo->prepare($query);
 $stmt->execute($params);
@@ -125,7 +180,13 @@ http_response_code(200);
 echo json_encode([
     "success" => true,
     "message" => $isHr ? "Laporan cuti seluruh karyawan" : "Laporan cuti yang ditujukan kepada Leader",
-    "data" => $data
+    "data" => $data,
+    "pagination" => array(
+        "page" => $page,
+        "limit" => $limit,
+        "total_items" => $total,
+        "total_pages" => (int)ceil($total / $limit)
+    )
 ]);
 exit;
 ?>

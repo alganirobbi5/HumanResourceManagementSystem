@@ -13,6 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
+require_once __DIR__ . '/../common/Config.php';
 
 // Hanya HR yang boleh membuat pengumuman. Identitas berasal dari token/session,
 // bukan dari payload request.
@@ -45,9 +46,22 @@ try {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $tanggal = date('Y-m-d');
-    $waktu = date('H:i:s');
+    $now = Config::companyNow();
+    $tanggal = $now->format('Y-m-d');
+    $waktu = $now->format('H:i:s');
     $insertBy = mb_substr((string)$user['username'], 0, 30);
+
+    $hasNumber = false;
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'announcement_number'");
+        $hasNumber = $col && $col->fetch() !== false;
+        if (!$hasNumber) {
+            $pdo->exec("ALTER TABLE notices ADD COLUMN announcement_number VARCHAR(60) NULL AFTER id");
+            $hasNumber = true;
+        }
+    } catch (PDOException $e) {
+        $hasNumber = false;
+    }
 
     $hasAttachment = false;
     try {
@@ -76,6 +90,15 @@ try {
         $placeholders .= ', ?';
         $values[] = (int)$companyId;
     }
+    if ($hasNumber) {
+        $manualNumber = isset($data->announcement_number) ? trim((string)$data->announcement_number) : '';
+        $announcementNumber = $manualNumber !== ''
+            ? mb_substr($manualNumber, 0, 60)
+            : generateAnnouncementNumber($pdo, $companyId, $now);
+        $columns .= ', announcement_number';
+        $placeholders .= ', ?';
+        $values[] = $announcementNumber;
+    }
     $stmt = $pdo->prepare('INSERT INTO notices (' . $columns . ') VALUES (' . $placeholders . ')');
     $stmt->execute($values);
     $noticeId = (int)$pdo->lastInsertId();
@@ -97,7 +120,8 @@ try {
     http_response_code(201);
     echo json_encode([
         "success" => true,
-        "message" => "Pengumuman berhasil dibuat"
+        "message" => "Pengumuman berhasil dibuat",
+        "announcement_number" => isset($announcementNumber) ? $announcementNumber : null
     ]);
     exit;
 } catch (PDOException $e) {
@@ -107,6 +131,42 @@ try {
         "message" => "Gagal membuat pengumuman"
     ]);
     exit;
+}
+
+/**
+ * Nomor pengumuman berurutan per company_id dan bulan/tahun:
+ * NO. {001}/HRD/{ROMAWI_BULAN}/{TAHUN}
+ */
+function generateAnnouncementNumber(PDO $pdo, $companyId, DateTime $now)
+{
+    $bulan = (int)$now->format('n');
+    $tahun = $now->format('Y');
+    $romawi = romanMonth($bulan);
+    $pattern = 'NO. %/HRD/' . $romawi . '/' . $tahun;
+
+    $sql = 'SELECT MAX(CAST(SUBSTRING_INDEX(SUBSTRING(announcement_number, 5), "/", 1) AS UNSIGNED)) AS last_no
+            FROM notices WHERE announcement_number LIKE ?';
+    $params = array($pattern);
+    if ($companyId === null) {
+        $sql .= ' AND company_id IS NULL';
+    } else {
+        $sql .= ' AND company_id = ?';
+        $params[] = (int)$companyId;
+    }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $lastNo = (int)$stmt->fetchColumn();
+
+    return sprintf('NO. %03d/HRD/%s/%s', $lastNo + 1, $romawi, $tahun);
+}
+
+function romanMonth($month)
+{
+    $roman = array(
+        1 => 'I', 2 => 'II', 3 => 'III', 4 => 'IV', 5 => 'V', 6 => 'VI',
+        7 => 'VII', 8 => 'VIII', 9 => 'IX', 10 => 'X', 11 => 'XI', 12 => 'XII'
+    );
+    return isset($roman[(int)$month]) ? $roman[(int)$month] : 'I';
 }
 
 /**

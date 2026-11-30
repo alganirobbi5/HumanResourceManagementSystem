@@ -5,6 +5,7 @@ require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/NotificationService.php';
 require_once __DIR__ . '/AuditLog.php';
 require_once __DIR__ . '/LeaveLeaderService.php';
+require_once __DIR__ . '/LeaveCategoryService.php';
 
 class LeaveService
 {
@@ -249,7 +250,7 @@ class LeaveService
         return (string)$row['username'];
     }
 
-    public function createRequest($employeeId, $reason, $startDate, $endDate, $replacementEmployeeId, $leaderUserId = null, $companyId = null, $currentUserId = null)
+    public function createRequest($employeeId, $reason, $startDate, $endDate, $replacementEmployeeId, $leaderUserId = null, $companyId = null, $currentUserId = null, $options = array())
     {
         $reason = trim((string)$reason);
         if ($reason === '') {
@@ -258,6 +259,17 @@ class LeaveService
         if (!$startDate || !$endDate) {
             throw new InvalidArgumentException('Tanggal mulai dan tanggal selesai wajib diisi');
         }
+
+        $normalized = LeaveCategoryService::normalize(
+            isset($options['leave_category']) ? $options['leave_category'] : 'Cuti Tahunan',
+            $startDate,
+            $endDate,
+            isset($options['start_time']) ? $options['start_time'] : null,
+            isset($options['end_time']) ? $options['end_time'] : null
+        );
+        $startDate = $normalized['start_date'];
+        $endDate = $normalized['end_date'];
+        $deductsQuota = LeaveCategoryService::deductsQuota($normalized['leave_category']);
         if (!$replacementEmployeeId) {
             throw new InvalidArgumentException('Nama pengganti wajib dipilih');
         }
@@ -269,7 +281,9 @@ class LeaveService
             throw new InvalidArgumentException('Leader persetujuan cuti tidak valid', 422);
         }
 
-        $totalDays = $this->calculateDays($startDate, $endDate, $companyId); // validasi tanggal + hitung ulang
+        $totalDays = $normalized['days'] !== null
+            ? (float)$normalized['days']
+            : $this->calculateDays($startDate, $endDate, $companyId); // validasi tanggal + hitung ulang
         if ($totalDays <= 0) {
             throw new InvalidArgumentException('Jumlah hari cuti harus lebih dari nol');
         }
@@ -309,12 +323,15 @@ class LeaveService
             }
         }
 
-        // Kuota harus mencukupi saat pengajuan dibuat (saldo tahun pada tanggal mulai cuti)
-        $balance = $this->getBalance($employeeId, (int)date('Y', strtotime($startDate)), $companyId);
-        if ((float)$balance['remaining_days'] < $totalDays) {
-            throw new InvalidArgumentException(
-                'Sisa kuota cuti tidak mencukupi (sisa ' . $balance['remaining_days'] . ' hari, diajukan ' . $totalDays . ' hari)'
-            );
+        // Kuota harus mencukupi saat pengajuan dibuat (saldo tahun pada tanggal mulai cuti).
+        // Kategori di luar Cuti Tahunan / Setengah Hari tidak memotong kuota.
+        if ($deductsQuota) {
+            $balance = $this->getBalance($employeeId, (int)date('Y', strtotime($startDate)), $companyId);
+            if ((float)$balance['remaining_days'] < $totalDays) {
+                throw new InvalidArgumentException(
+                    'Sisa kuota cuti tidak mencukupi (sisa ' . $balance['remaining_days'] . ' hari, diajukan ' . $totalDays . ' hari)'
+                );
+            }
         }
 
         $now = Config::companyNow()->format('Y-m-d H:i:s');
@@ -332,6 +349,12 @@ class LeaveService
             $now,
             $now
         );
+        foreach (array('leave_category', 'start_time', 'end_time') as $column) {
+            if ($this->hasLeaveRequestColumn($column)) {
+                $columns[] = $column;
+                $values[] = $normalized[$column];
+            }
+        }
         if ($this->hasLeaveRequestColumn('leader_user_id')) {
             $columns[] = 'leader_user_id';
             $values[] = $leaderUserId;
@@ -377,8 +400,11 @@ class LeaveService
         );
         $this->audit->record(null, 'leave_request.create', 'leave_request', $id, null, array(
             'employee_id' => (int)$employeeId,
+            'leave_category' => $normalized['leave_category'],
             'start_date' => $startDate,
             'end_date' => $endDate,
+            'start_time' => $normalized['start_time'],
+            'end_time' => $normalized['end_time'],
             'total_days' => $totalDays
         ));
 
@@ -417,13 +443,16 @@ class LeaveService
      * Daftar pengajuan pada tabel leaves (alur mobile) dengan filter scope:
      * leader (leader_user_id), mine (employee_id), atau all (tanpa filter).
      */
-    public function listLeaves($scope, $userId = null, $companyId = null)
+    private function leavesSelectFields()
     {
         $fields = 'l.id, l.employee_id, l.type, l.leave_from, l.leave_to, l.status,
                    FROM_UNIXTIME(l.created_at) AS created_at,
                     e.first_name, e.last_name, e.user_name, e.mobile_no AS phone,
                     CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap';
-        foreach (array('reason', 'comment', 'catatan_leader', 'approved_by_name', 'decided_at') as $column) {
+        foreach (array(
+            'reason', 'comment', 'catatan_leader', 'approved_by_name', 'decided_at',
+            'leave_category', 'start_time', 'end_time', 'total_leave'
+        ) as $column) {
             if ($this->hasLeaveColumn($column)) {
                 $fields .= ', l.' . $column;
             }
@@ -440,7 +469,11 @@ class LeaveService
             $leaderJoin = ' LEFT JOIN users lu ON lu.id = l.leader_user_id
                             LEFT JOIN employees le ON le.id = lu.employee_id';
         }
+        return array('fields' => $fields, 'leader_join' => $leaderJoin);
+    }
 
+    private function leavesWhere($scope, $userId, $companyId, $filters)
+    {
         $where = array();
         $params = array();
         if ($this->hasLeaveColumn('deleted_at')) {
@@ -457,15 +490,89 @@ class LeaveService
             $where[] = 'l.company_id = ?';
             $params[] = (int)$companyId;
         }
-        $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+
+        $search = '';
+        foreach (array('search', 'nama') as $key) {
+            if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                $search = trim((string)$filters[$key]);
+                break;
+            }
+        }
+        if ($search !== '') {
+            $keyword = '%' . $search . '%';
+            $where[] = '(e.first_name LIKE ? OR e.last_name LIKE ? OR e.user_name LIKE ? OR l.type LIKE ?)';
+            $params[] = $keyword;
+            $params[] = $keyword;
+            $params[] = $keyword;
+            $params[] = $keyword;
+        }
+
+        $date = isset($filters['date']) ? trim((string)$filters['date']) : '';
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            $where[] = 'l.leave_from <= ? AND l.leave_to >= ?';
+            $params[] = $date;
+            $params[] = $date;
+        }
+
+        $category = '';
+        foreach (array('category', 'leave_category') as $key) {
+            if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                $category = trim((string)$filters[$key]);
+                break;
+            }
+        }
+        if ($category !== '' && strcasecmp($category, 'Semua') !== 0 && $this->hasLeaveColumn('leave_category')) {
+            $where[] = 'l.leave_category = ?';
+            $params[] = $category;
+        }
+
+        return array('sql' => $where ? ' WHERE ' . implode(' AND ', $where) : '', 'params' => $params);
+    }
+
+    public function listLeaves($scope, $userId = null, $companyId = null, $filters = array())
+    {
+        $parts = $this->leavesSelectFields();
+        $condition = $this->leavesWhere($scope, $userId, $companyId, $filters);
+        $stmt = $this->db->getPdo()->prepare(
+            'SELECT ' . $parts['fields'] . ' FROM leaves l
+             LEFT JOIN employees e ON e.id = l.employee_id'
+            . $parts['leader_join'] . $condition['sql'] . ' ORDER BY l.id DESC'
+        );
+        $stmt->execute($condition['params']);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Riwayat cuti (tabel leaves) dengan filter dan pagination. */
+    public function listLeavesPaged($scope, $userId, $companyId, $filters = array(), $page = 1, $limit = 10)
+    {
+        $page = max(1, (int)$page);
+        $limit = min(100, max(1, (int)$limit));
+        $offset = ($page - 1) * $limit;
+
+        $parts = $this->leavesSelectFields();
+        $condition = $this->leavesWhere($scope, $userId, $companyId, $filters);
+        $baseFrom = ' FROM leaves l LEFT JOIN employees e ON e.id = l.employee_id' . $parts['leader_join'];
+
+        $countStmt = $this->db->getPdo()->prepare('SELECT COUNT(*) AS total' . $baseFrom . $condition['sql']);
+        $countStmt->execute($condition['params']);
+        $total = (int)$countStmt->fetchColumn();
 
         $stmt = $this->db->getPdo()->prepare(
-            'SELECT ' . $fields . ' FROM leaves l
-             LEFT JOIN employees e ON e.id = l.employee_id'
-            . $leaderJoin . $whereSql . ' ORDER BY l.id DESC'
+            'SELECT ' . $parts['fields'] . $baseFrom . $condition['sql']
+            . ' ORDER BY l.id DESC LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset
         );
-        $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->execute($condition['params']);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        return array(
+            'data' => $rows,
+            'pagination' => array(
+                'page' => $page,
+                'limit' => $limit,
+                'total_items' => $total,
+                'total_pages' => (int)ceil($total / $limit)
+            )
+        );
     }
 
     public function detail($id, $companyId = null)
@@ -647,6 +754,37 @@ class LeaveService
         }
     }
 
+    /** Kurangi sisa kuota pada tabel legacy employee_leaves bila tersedia. */
+    private function deductLegacyQuota($employeeId, $days)
+    {
+        $pdo = $this->db->getPdo();
+        foreach (array('employee_leaves', 'employee_leavs') as $table) {
+            try {
+                if (!$pdo->query("SHOW TABLES LIKE '" . $table . "'")->fetchColumn()) {
+                    continue;
+                }
+                $column = null;
+                foreach (array('remaining_leave', 'remaining_leav') as $candidate) {
+                    $col = $pdo->query("SHOW COLUMNS FROM " . $table . " LIKE '" . $candidate . "'");
+                    if ($col && $col->fetch()) {
+                        $column = $candidate;
+                        break;
+                    }
+                }
+                if ($column === null) {
+                    continue;
+                }
+                $this->db->run(
+                    'UPDATE ' . $table . ' SET ' . $column . ' = GREATEST(0, ' . $column . ' - ?) WHERE employee_id = ?',
+                    array((float)$days, (int)$employeeId)
+                );
+                return;
+            } catch (PDOException $e) {
+                // Tabel kuota legacy opsional; jangan gagalkan persetujuan.
+            }
+        }
+    }
+
     public function approve($id, $approverUserId, $catatanLeader = null, $companyId = null)
     {
         $this->db->beginTransaction();
@@ -667,21 +805,25 @@ class LeaveService
             }
             $this->assertLeaderCanDecide($row, $approverUserId, $companyId);
 
-            $balanceSql = 'SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type = ? AND entitlement_year = ?';
-            $balanceParams = array((int)$row['employee_id'], Config::LEAVE_TYPE_DEFAULT, (int)date('Y', strtotime($row['start_date'])));
-            if ($companyId !== null) {
-                $balanceSql .= ' AND company_id = ?';
-                $balanceParams[] = (int)$companyId;
-            }
-            $balance = $this->db->selectOne($balanceSql . ' FOR UPDATE', $balanceParams);
-            if (!$balance) {
-                throw new RuntimeException('Saldo cuti karyawan tidak ditemukan');
-            }
-
-            $remaining = (float)$balance['entitled_days'] - (float)$balance['used_days'];
-            $days = (float)$row['total_days'];
-            if ($remaining < $days) {
-                throw new RuntimeException('Sisa kuota cuti tidak mencukupi untuk menyetujui pengajuan ini');
+            $category = isset($row['leave_category']) ? $row['leave_category'] : 'Cuti Tahunan';
+            $deductsQuota = LeaveCategoryService::deductsQuota($category);
+            $days = $deductsQuota ? (float)$row['total_days'] : 0.0;
+            $balance = null;
+            if ($deductsQuota) {
+                $balanceSql = 'SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type = ? AND entitlement_year = ?';
+                $balanceParams = array((int)$row['employee_id'], Config::LEAVE_TYPE_DEFAULT, (int)date('Y', strtotime($row['start_date'])));
+                if ($companyId !== null) {
+                    $balanceSql .= ' AND company_id = ?';
+                    $balanceParams[] = (int)$companyId;
+                }
+                $balance = $this->db->selectOne($balanceSql . ' FOR UPDATE', $balanceParams);
+                if (!$balance) {
+                    throw new RuntimeException('Saldo cuti karyawan tidak ditemukan');
+                }
+                $remaining = (float)$balance['entitled_days'] - (float)$balance['used_days'];
+                if ($remaining < $days) {
+                    throw new RuntimeException('Sisa kuota cuti tidak mencukupi untuk menyetujui pengajuan ini');
+                }
             }
 
             $now = Config::companyNow()->format('Y-m-d H:i:s');
@@ -696,13 +838,16 @@ class LeaveService
                 $params[] = (int)$companyId;
             }
             $this->db->run($updateSql, $params);
-            $balanceUpdateSql = 'UPDATE leave_balances SET used_days = used_days + ?, updated_at = ? WHERE id = ?';
-            $balanceUpdateParams = array($days, $now, (int)$balance['id']);
-            if ($companyId !== null) {
-                $balanceUpdateSql .= ' AND company_id = ?';
-                $balanceUpdateParams[] = (int)$companyId;
+            if ($deductsQuota) {
+                $balanceUpdateSql = 'UPDATE leave_balances SET used_days = used_days + ?, updated_at = ? WHERE id = ?';
+                $balanceUpdateParams = array($days, $now, (int)$balance['id']);
+                if ($companyId !== null) {
+                    $balanceUpdateSql .= ' AND company_id = ?';
+                    $balanceUpdateParams[] = (int)$companyId;
+                }
+                $this->db->run($balanceUpdateSql, $balanceUpdateParams);
+                $this->deductLegacyQuota($row['employee_id'], $days);
             }
-            $this->db->run($balanceUpdateSql, $balanceUpdateParams);
 
             $this->db->commit();
         } catch (Exception $e) {

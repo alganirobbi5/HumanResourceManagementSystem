@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/LeaveService.php';
+require_once __DIR__ . '/../service/LeaveQuotaLogService.php';
 
 $user = Auth::requireApiHr();
 
@@ -23,6 +24,7 @@ $days = isset($data['days']) ? (float)$data['days'] : 0;
 $year = isset($data['entitlement_year']) && (int)$data['entitlement_year'] > 0
     ? (int)$data['entitlement_year']
     : (int)Config::companyNow()->format('Y');
+$reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
 
 if ($employeeId <= 0 || $days <= 0) {
     Json::error('Karyawan dan jumlah hari wajib diisi', 400);
@@ -30,7 +32,23 @@ if ($employeeId <= 0 || $days <= 0) {
 
 try {
     $service = new LeaveService();
+    $logService = new LeaveQuotaLogService(DBConnection::pdo());
+    $before = $logService->snapshot($employeeId, 'balances', $year);
     $balance = $service->addEntitlement($employeeId, $days, $year, Auth::companyId());
+    $after = $logService->snapshot($employeeId, $before['source'], $year);
+    $actorName = isset($user['display_name']) && trim((string)$user['display_name']) !== ''
+        ? $user['display_name']
+        : $user['username'];
+    $logService->record(
+        $logService->resolveCompanyId(Auth::companyId(), $employeeId),
+        $employeeId,
+        'add',
+        $days,
+        $before,
+        $after,
+        $reason,
+        $actorName
+    );
 
     Json::ok('Kuota cuti berhasil ditambahkan', array(
         'data' => array(

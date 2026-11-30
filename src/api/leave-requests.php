@@ -104,7 +104,13 @@ if ($method === 'POST') {
                 isset($body['replacement_employee_id']) ? (int)$body['replacement_employee_id'] : 0,
                 isset($body['leader_user_id']) ? (int)$body['leader_user_id'] : 0,
                 $companyId,
-                (int)$user['id']
+                (int)$user['id'],
+                array(
+                    'leave_category' => isset($body['leave_category']) ? $body['leave_category']
+                        : (isset($body['category']) ? $body['category'] : 'Cuti Tahunan'),
+                    'start_time' => isset($body['start_time']) ? $body['start_time'] : null,
+                    'end_time' => isset($body['end_time']) ? $body['end_time'] : null
+                )
             );
             Json::ok('Pengajuan cuti berhasil disimpan dan menunggu persetujuan', array('data' => $row));
         } catch (InvalidArgumentException $e) {

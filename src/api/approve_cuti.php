@@ -9,6 +9,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
+require_once __DIR__ . '/../service/LeaveCategoryService.php';
 
 $user = Auth::requireApi();
 $leaderService = new LeaveLeaderService();
@@ -41,8 +42,11 @@ $catatan = isset($data['catatan_leader']) ? trim((string)$data['catatan_leader']
 try {
     $pdo = DBConnection::get();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->beginTransaction();
 
-    $selectSql = 'SELECT id, status, leader_user_id FROM leaves WHERE id = ?';
+    $hasCategory = (bool)$pdo->query("SHOW COLUMNS FROM leaves LIKE 'leave_category'")->fetch();
+    $selectSql = 'SELECT id, employee_id, status, leader_user_id, leave_from, total_leave'
+        . ($hasCategory ? ', leave_category' : '') . ' FROM leaves WHERE id = ?';
     $selectParams = array($leaveId);
     if ($companyId !== null) {
         $selectSql .= ' AND company_id = ?';
@@ -96,13 +100,58 @@ try {
     }
     $pdo->prepare($updateSql)->execute($params);
 
+    $quotaDeducted = false;
+    $category = $hasCategory && isset($leave['leave_category']) && $leave['leave_category'] !== ''
+        ? $leave['leave_category']
+        : 'Cuti Tahunan';
+    if ($decision === 'approved') {
+        if (LeaveCategoryService::deductsQuota($category) && (float)$leave['total_leave'] > 0) {
+            $days = (float)$leave['total_leave'];
+            if ($pdo->query("SHOW TABLES LIKE 'employee_leaves'")->fetchColumn()) {
+                $remainingColumn = $pdo->query("SHOW COLUMNS FROM employee_leaves LIKE 'remaining_leave'")->fetch()
+                    ? 'remaining_leave'
+                    : 'remaining_leav';
+                $pdo->prepare('UPDATE employee_leaves SET ' . $remainingColumn . ' = GREATEST(0, '
+                    . $remainingColumn . ' - ?) WHERE employee_id = ?')
+                    ->execute(array($days, (int)$leave['employee_id']));
+            }
+            $year = (int)date('Y', strtotime($leave['leave_from']));
+            $balanceSql = 'SELECT id FROM leave_balances
+                           WHERE employee_id = ? AND leave_type = ? AND entitlement_year = ?';
+            $balanceParams = array((int)$leave['employee_id'], Config::LEAVE_TYPE_DEFAULT, $year);
+            if ($companyId !== null) {
+                $balanceSql .= ' AND company_id = ?';
+                $balanceParams[] = (int)$companyId;
+            }
+            $balanceStmt = $pdo->prepare($balanceSql . ' LIMIT 1');
+            $balanceStmt->execute($balanceParams);
+            $balanceId = (int)$balanceStmt->fetchColumn();
+            if ($balanceId > 0) {
+                $balanceUpdate = 'UPDATE leave_balances SET used_days = used_days + ?, updated_at = NOW() WHERE id = ?';
+                $balanceUpdateParams = array($days, $balanceId);
+                if ($companyId !== null) {
+                    $balanceUpdate .= ' AND company_id = ?';
+                    $balanceUpdateParams[] = (int)$companyId;
+                }
+                $pdo->prepare($balanceUpdate)->execute($balanceUpdateParams);
+                $quotaDeducted = true;
+            }
+        }
+    }
+    $pdo->commit();
+
     Json::ok('Status cuti berhasil diperbarui', array('data' => array(
         'leave_id' => $leaveId,
         'status_baru' => $decision,
         'approved_by_user_id' => (int)$leaderUserId,
         'approved_by_name' => $leaderName,
         'catatan_leader' => $catatan,
+        'leave_category' => $category,
+        'quota_deducted' => $quotaDeducted,
     )));
 } catch (PDOException $e) {
+    if (isset($pdo) && $pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     Json::error('Terjadi kesalahan server', 500);
 }

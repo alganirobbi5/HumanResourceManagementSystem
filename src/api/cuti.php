@@ -10,6 +10,7 @@ require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
 require_once __DIR__ . '/../service/LeaveService.php';
 require_once __DIR__ . '/../service/AdminLeaveIdentityService.php';
+require_once __DIR__ . '/../service/LeaveCategoryService.php';
 
 $user = Auth::requireApi();
 $leaders = new LeaveLeaderService();
@@ -18,26 +19,29 @@ $companyId = Auth::companyId();
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
+    $filters = $_GET;
+    $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+    $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
 
     if ($scope === 'leader') {
         if (!$leaders->isLeader((int)$user['id'], $companyId)) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
         }
-        Json::ok('OK', array('data' => $service->listLeaves('leader', (int)$user['id'], $companyId)));
+        Json::ok('OK', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit));
     }
 
     if ($scope === 'all') {
         if (!Auth::isHr()) {
             Json::error('Anda tidak memiliki izin melihat seluruh pengajuan cuti', 403);
         }
-        Json::ok('OK', array('data' => $service->listLeaves('all', null, $companyId)));
+        Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit));
     }
 
     if ($user['employee_id']) {
-        Json::ok('OK', array('data' => $service->listLeaves('mine', (int)$user['employee_id'], $companyId)));
+        Json::ok('OK', $service->listLeavesPaged('mine', (int)$user['employee_id'], $companyId, $filters, $page, $limit));
     }
     if (Auth::isHr()) {
-        Json::ok('OK', array('data' => $service->listLeaves('all', null, $companyId)));
+        Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit));
     }
     Json::error('Akun ini tidak terhubung ke data karyawan', 400);
 }
@@ -64,6 +68,10 @@ if ($leaderUserId <= 0 || !$leaderService->isLeader($leaderUserId, $companyId)) 
 $startDate = isset($data['start_date']) ? trim((string)$data['start_date']) : '';
 $endDate = isset($data['end_date']) ? trim((string)$data['end_date']) : '';
 $reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
+$categoryInput = isset($data['leave_category']) ? $data['leave_category']
+    : (isset($data['category']) ? $data['category'] : 'Cuti Tahunan');
+$startTimeInput = isset($data['start_time']) ? $data['start_time'] : null;
+$endTimeInput = isset($data['end_time']) ? $data['end_time'] : null;
 if ($startDate === '' || $endDate === '' || $reason === '') {
     Json::error('Data cuti tidak lengkap', 400);
 }
@@ -76,13 +84,25 @@ try {
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $judul = isset($data['title']) && $data['title'] !== '' ? (string)$data['title'] : $reason;
     $leaveService = new LeaveService();
-    $totalLeave = $leaveService->calculateDays($startDate, $endDate, $companyId);
+    $normalized = LeaveCategoryService::normalize($categoryInput, $startDate, $endDate, $startTimeInput, $endTimeInput);
+    $startDate = $normalized['start_date'];
+    $endDate = $normalized['end_date'];
+    $totalLeave = $normalized['days'] !== null
+        ? (float)$normalized['days']
+        : $leaveService->calculateDays($startDate, $endDate, $companyId);
 
     $columns = array('employee_id', 'type', 'leave_from', 'leave_to', 'total_leave', 'status', 'leader_user_id', 'created_at');
     $values = array((int)$pemohonEmployeeId, $judul, $startDate, $endDate, $totalLeave, 1, $leaderUserId, time());
     if ($companyId !== null) {
         $columns[] = 'company_id';
         $values[] = (int)$companyId;
+    }
+    foreach (array('leave_category', 'start_time', 'end_time') as $column) {
+        $col = $pdo->query("SHOW COLUMNS FROM leaves LIKE '" . $column . "'");
+        if ($col && $col->fetch()) {
+            $columns[] = $column;
+            $values[] = $normalized[$column];
+        }
     }
     $optional = array('reason' => $reason);
     if (!empty($data['replacement_employee_id'])) {
@@ -106,6 +126,9 @@ try {
         'data' => array(
             'id' => (int)$pdo->lastInsertId(),
             'leader_user_id' => $leaderUserId,
+            'leave_category' => $normalized['leave_category'],
+            'start_time' => $normalized['start_time'],
+            'end_time' => $normalized['end_time'],
             'total_leave' => $totalLeave,
         ),
     ));
