@@ -23,28 +23,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $isHr = Auth::isHr();
     $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
     $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
+    $userId = (int)$user['id'];
+    $isLeader = $leaders->isLeader($userId, $companyId);
+    $mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
+    $forceSelf = in_array($mineFlag, array('1', 'true', 'yes'), true);
+    $employeeId = !empty($user['employee_id']) ? (int)$user['employee_id'] : null;
+    $emptyResult = array('data' => array(), 'pagination' => array(
+        'page' => 1,
+        'limit' => max(1, $limit),
+        'total_items' => 0,
+        'total_pages' => 0
+    ));
 
-    if ($scope === 'leader') {
-        if (!$leaders->isLeader((int)$user['id'], $companyId)) {
+    if ($scope === 'leader' && !$forceSelf) {
+        if (!$isLeader) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
         }
-        Json::ok('OK', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit, $isHr));
+        Json::ok('OK', $service->listLeavesPaged('leader', $userId, $companyId, $filters, $page, $limit, $isHr));
     }
 
-    if ($scope === 'all') {
-        if (!$isHr) {
-            Json::error('Anda tidak memiliki izin melihat seluruh pengajuan cuti', 403);
-        }
+    if ($scope === 'all' && ($isHr || $isLeader) && !$forceSelf) {
         Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
     }
 
-    if ($user['employee_id']) {
-        Json::ok('OK', $service->listLeavesPaged('mine', (int)$user['employee_id'], $companyId, $filters, $page, $limit, $isHr));
+    if ($employeeId === null || $employeeId <= 0) {
+        Json::ok('OK', $emptyResult);
     }
-    if ($isHr) {
-        Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
-    }
-    Json::error('Akun ini tidak terhubung ke data karyawan', 400);
+    Json::ok('OK', $service->listLeavesPaged('self', $employeeId, $companyId, $filters, $page, $limit, $isHr));
 }
 
 $pemohonEmployeeId = AdminLeaveIdentityService::ensureEmployeeId(

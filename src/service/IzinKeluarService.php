@@ -44,6 +44,7 @@ class IzinKeluarService
                 $this->pdo->exec($sql);
             }
             $columns = array(
+                'company_id' => 'INT(11) NULL DEFAULT NULL',
                 'leader_user_id' => 'INT(11) NULL DEFAULT NULL',
                 'approved_by_user_id' => 'INT(11) NULL DEFAULT NULL',
                 'approved_by_name' => 'VARCHAR(150) NULL DEFAULT NULL',
@@ -79,13 +80,14 @@ class IzinKeluarService
     private function baseSelect()
     {
         return 'SELECT i.*, e.first_name, e.last_name, e.user_name, e.department_id,
-                 e.mobile_no AS phone,
-                 CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
-                CONCAT_WS(" ", lu.first_name, lu.last_name) AS target_leader_name
-                FROM izin_keluar i
-                LEFT JOIN employees e ON e.id = i.employee_id
-                LEFT JOIN users luser ON luser.id = i.leader_user_id
-                LEFT JOIN employees lu ON lu.id = luser.employee_id';
+                  e.mobile_no AS phone, COALESCE(d.name, "-") AS department_name,
+                  CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
+                 CONCAT_WS(" ", lu.first_name, lu.last_name) AS target_leader_name
+                 FROM izin_keluar i
+                 LEFT JOIN employees e ON e.id = i.employee_id
+                 LEFT JOIN departments d ON d.id = e.department_id
+                 LEFT JOIN users luser ON luser.id = i.leader_user_id
+                 LEFT JOIN employees lu ON lu.id = luser.employee_id';
     }
 
     private function find($id, $companyId = null)
@@ -165,70 +167,125 @@ class IzinKeluarService
         return $this->find((int)$this->pdo->lastInsertId(), $companyId);
     }
 
-    public function listByEmployee($employeeId, $status = null, $companyId = null)
+    private function listConditions($status, $tanggal, $companyId, $filters, $employeeId = null, $leaderUserId = null)
     {
-        $sql = $this->baseSelect() . ' WHERE i.employee_id = ?';
-        $params = array((int)$employeeId);
-        if ($companyId !== null) {
-            $sql .= ' AND i.company_id = ?';
-            $params[] = (int)$companyId;
-        }
-        if ($status !== null && $status !== '') {
-            $sql .= ' AND i.status = ?';
-            $params[] = (string)$status;
-        }
-        $sql .= ' ORDER BY i.tanggal DESC, i.jam_keluar DESC, i.id DESC';
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
-    }
-
-    public function listForLeader($leaderUserId, $status = null, $tanggal = null, $companyId = null)
-    {
-        $sql = $this->baseSelect() . ' WHERE i.leader_user_id = ?';
-        $params = array((int)$leaderUserId);
-        if ($companyId !== null) {
-            $sql .= ' AND i.company_id = ?';
-            $params[] = (int)$companyId;
-        }
-        if ($status !== null && $status !== '') {
-            $sql .= ' AND i.status = ?';
-            $params[] = (string)$status;
-        }
-        if ($tanggal !== null && $tanggal !== '') {
-            $sql .= ' AND i.tanggal = ?';
-            $params[] = (string)$tanggal;
-        }
-        $sql .= ' ORDER BY i.tanggal DESC, i.jam_keluar DESC, i.id DESC';
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
-    }
-
-    public function listAll($status = null, $tanggal = null, $companyId = null)
-    {
-        $sql = $this->baseSelect();
         $conditions = array();
         $params = array();
+
         if ($companyId !== null) {
             $conditions[] = 'i.company_id = ?';
             $params[] = (int)$companyId;
         }
-        if ($status !== null && $status !== '') {
+        if ($employeeId !== null) {
+            $conditions[] = (int)$employeeId > 0 ? 'i.employee_id = ?' : '1 = 0';
+            if ((int)$employeeId > 0) {
+                $params[] = (int)$employeeId;
+            }
+        }
+        if ($leaderUserId !== null && (int)$leaderUserId > 0) {
+            $conditions[] = 'i.leader_user_id = ?';
+            $params[] = (int)$leaderUserId;
+        }
+        if ($status !== null && $status !== '' && strcasecmp((string)$status, 'all') !== 0) {
             $conditions[] = 'i.status = ?';
             $params[] = (string)$status;
         }
-        if ($tanggal !== null && $tanggal !== '') {
+
+        $date = $tanggal !== null ? trim((string)$tanggal) : '';
+        if ($date === '') {
+            foreach (array('date', 'tanggal') as $key) {
+                if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                    $date = trim((string)$filters[$key]);
+                    break;
+                }
+            }
+        }
+        if ($date !== '' && $this->validDate($date)) {
             $conditions[] = 'i.tanggal = ?';
-            $params[] = (string)$tanggal;
+            $params[] = $date;
         }
-        if ($conditions) {
-            $sql .= ' WHERE ' . implode(' AND ', $conditions);
+
+        $month = 0;
+        foreach (array('month', 'bulan') as $key) {
+            if (isset($filters[$key]) && (int)$filters[$key] > 0) {
+                $month = (int)$filters[$key];
+                break;
+            }
         }
-        $sql .= ' ORDER BY i.tanggal DESC, i.jam_keluar DESC, i.id DESC';
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute($params);
+        if ($month >= 1 && $month <= 12) {
+            $conditions[] = 'MONTH(i.tanggal) = ?';
+            $params[] = $month;
+        }
+
+        $year = 0;
+        foreach (array('year', 'tahun') as $key) {
+            if (isset($filters[$key]) && (int)$filters[$key] > 0) {
+                $year = (int)$filters[$key];
+                break;
+            }
+        }
+        if ($year >= 1970 && $year <= 9999) {
+            $conditions[] = 'YEAR(i.tanggal) = ?';
+            $params[] = $year;
+        }
+
+        $category = '';
+        foreach (array('category', 'kategori') as $key) {
+            if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                $category = trim((string)$filters[$key]);
+                break;
+            }
+        }
+        if ($category !== '' && strcasecmp($category, 'semua') !== 0) {
+            $conditions[] = 'i.kategori = ?';
+            $params[] = $category;
+        }
+
+        $search = '';
+        foreach (array('search', 'keyword', 'nama', 'q') as $key) {
+            if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                $search = trim((string)$filters[$key]);
+                break;
+            }
+        }
+        if ($search !== '') {
+            $keyword = '%' . $search . '%';
+            $conditions[] = '(e.first_name LIKE ? OR e.last_name LIKE ? OR e.user_name LIKE ? OR i.kategori LIKE ? OR i.alasan LIKE ?)';
+            $params[] = $keyword;
+            $params[] = $keyword;
+            $params[] = $keyword;
+            $params[] = $keyword;
+            $params[] = $keyword;
+        }
+
+        return array(
+            'sql' => $conditions ? ' WHERE ' . implode(' AND ', $conditions) : '',
+            'params' => $params
+        );
+    }
+
+    private function listOrdered($condition)
+    {
+        $stmt = $this->pdo->prepare(
+            $this->baseSelect() . $condition['sql'] . ' ORDER BY i.tanggal DESC, i.jam_keluar DESC, i.id DESC'
+        );
+        $stmt->execute($condition['params']);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function listByEmployee($employeeId, $status = null, $companyId = null, $filters = array())
+    {
+        return $this->listOrdered($this->listConditions($status, null, $companyId, $filters, $employeeId));
+    }
+
+    public function listForLeader($leaderUserId, $status = null, $tanggal = null, $companyId = null, $filters = array())
+    {
+        return $this->listOrdered($this->listConditions($status, $tanggal, $companyId, $filters, null, $leaderUserId));
+    }
+
+    public function listAll($status = null, $tanggal = null, $companyId = null, $filters = array())
+    {
+        return $this->listOrdered($this->listConditions($status, $tanggal, $companyId, $filters));
     }
 
     public function decide($id, $decision, $leaderUserId, $catatanLeader = null, $companyId = null)

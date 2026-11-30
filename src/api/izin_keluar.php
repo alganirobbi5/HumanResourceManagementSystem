@@ -25,36 +25,30 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
     $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
+    $filters = $_GET;
     $status = isset($_GET['status']) ? trim((string)$_GET['status']) : null;
     $tanggal = isset($_GET['tanggal']) ? trim((string)$_GET['tanggal']) : null;
     $isHr = Auth::isHr();
     $isLeader = $leaders->isLeader($userId, $companyId);
+    $mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
+    $forceSelf = in_array($mineFlag, array('1', 'true', 'yes'), true);
+    $employeeId = !empty($user['employee_id']) ? (int)$user['employee_id'] : null;
 
-    if ($scope === 'leader') {
+    if ($scope === 'leader' && !$forceSelf) {
         if (!$isLeader) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
         }
-        Json::ok('OK', array('data' => $service->listForLeader($userId, $status, $tanggal, $companyId)));
+        Json::ok('OK', array('data' => $service->listForLeader($userId, $status, $tanggal, $companyId, $filters)));
     }
 
-    if ($scope === 'all') {
-        if (!$isHr) {
-            Json::error('Anda tidak memiliki izin melihat seluruh pengajuan izin keluar', 403);
-        }
-        Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId)));
+    if ($scope === 'all' && ($isHr || $isLeader) && !$forceSelf) {
+        Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId, $filters)));
     }
 
-    if ($scope === 'mine' || $scope === 'me') {
-        if ($user['employee_id']) {
-            Json::ok('OK', array('data' => $service->listByEmployee((int)$user['employee_id'], $status, $companyId)));
-        }
-        if ($isHr) {
-            Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId)));
-        }
-        Json::error('Akun ini tidak terhubung ke data karyawan', 400);
+    if ($employeeId === null || $employeeId <= 0) {
+        Json::ok('OK', array('data' => array()));
     }
-
-    Json::error('Parameter scope tidak dikenal', 422);
+    Json::ok('OK', array('data' => $service->listByEmployee($employeeId, $status, $companyId, $filters)));
 }
 
 if ($method === 'POST') {
