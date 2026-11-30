@@ -14,15 +14,19 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AdminAttendanceService.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApiAdmin();
 $adminId = Auth::adminId();
+$locationService = new AttendanceLocationService(DBConnection::pdo());
+$companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
 $data = Json::readRequest();
 $waktuLokal = isset($data['waktu_lokal']) ? $data['waktu_lokal'] : null;
 $latitude = isset($data['latitude']) ? $data['latitude'] : null;
 $longitude = isset($data['longitude']) ? $data['longitude'] : null;
 $selfie = isset($data['selfie']) ? $data['selfie'] : null;
+$gpsAccuracy = isset($data['gps_accuracy']) ? $data['gps_accuracy'] : null;
 
 if (empty($waktuLokal)) {
     Json::error('waktu_lokal wajib diisi', 400);
@@ -33,7 +37,7 @@ if (!isset($latitude, $longitude)) {
 
 try {
     $service = new AdminAttendanceService();
-    $status = $service->checkOut($adminId, $waktuLokal, $latitude, $longitude, $selfie, Auth::companyId());
+    $status = $service->checkOut($adminId, $waktuLokal, $latitude, $longitude, $selfie, $companyId, $gpsAccuracy);
     Json::ok('Absen pulang Admin HR berhasil disimpan', array('data' => $status));
 } catch (InvalidArgumentException $e) {
     Json::error($e->getMessage(), 422);

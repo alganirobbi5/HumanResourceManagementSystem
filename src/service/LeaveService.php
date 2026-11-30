@@ -518,6 +518,7 @@ class LeaveService
         $fields = 'l.id, l.employee_id, l.type, l.leave_from, l.leave_to, l.status,
                    FROM_UNIXTIME(l.created_at) AS created_at,
                     e.first_name, e.last_name, e.user_name, e.mobile_no AS phone,
+                    e.department_id, COALESCE(d.name, "-") AS department_name,
                     CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap';
         foreach (array(
             'reason', 'comment', 'catatan_leader', 'approved_by_name', 'decided_at',
@@ -539,7 +540,14 @@ class LeaveService
             $leaderJoin = ' LEFT JOIN users lu ON lu.id = l.leader_user_id
                             LEFT JOIN employees le ON le.id = lu.employee_id';
         }
-        return array('fields' => $fields, 'leader_join' => $leaderJoin);
+        $departmentJoin = ' LEFT JOIN departments d ON d.id = e.department_id';
+        return array(
+            'fields' => $fields,
+            'leader_join' => $leaderJoin,
+            'department_join' => $departmentJoin,
+            'from' => ' FROM leaves l LEFT JOIN employees e ON e.id = l.employee_id'
+                . $departmentJoin . $leaderJoin
+        );
     }
 
     private function leavesWhere($scope, $userId, $companyId, $filters)
@@ -596,6 +604,27 @@ class LeaveService
             $params[] = $category;
         }
 
+        $departmentId = isset($filters['department_id']) ? (int)$filters['department_id'] : 0;
+        if ($departmentId > 0) {
+            $where[] = 'e.department_id = ?';
+            $params[] = $departmentId;
+        }
+
+        $status = isset($filters['status']) ? strtolower(trim((string)$filters['status'])) : '';
+        if ($status !== '' && !in_array($status, array('all', 'semua'), true)) {
+            $statusMap = array(
+                'pending' => '1', '1' => '1',
+                'approved' => '2', '2' => '2',
+                'rejected' => '3', '3' => '3'
+            );
+            if ($status === 'decided' || $status === 'selesai') {
+                $where[] = 'l.status IN (2, 3)';
+            } elseif (isset($statusMap[$status])) {
+                $where[] = 'l.status = ?';
+                $params[] = (int)$statusMap[$status];
+            }
+        }
+
         return array('sql' => $where ? ' WHERE ' . implode(' AND ', $where) : '', 'params' => $params);
     }
 
@@ -604,9 +633,8 @@ class LeaveService
         $parts = $this->leavesSelectFields();
         $condition = $this->leavesWhere($scope, $userId, $companyId, $filters);
         $stmt = $this->db->getPdo()->prepare(
-            'SELECT ' . $parts['fields'] . ' FROM leaves l
-             LEFT JOIN employees e ON e.id = l.employee_id'
-            . $parts['leader_join'] . $condition['sql'] . ' ORDER BY l.id DESC'
+            'SELECT ' . $parts['fields'] . $parts['from']
+            . $condition['sql'] . ' ORDER BY l.id DESC'
         );
         $stmt->execute($condition['params']);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -636,7 +664,7 @@ class LeaveService
 
         $parts = $this->leavesSelectFields();
         $condition = $this->leavesWhere($scope, $userId, $companyId, $filters);
-        $baseFrom = ' FROM leaves l LEFT JOIN employees e ON e.id = l.employee_id' . $parts['leader_join'];
+        $baseFrom = $parts['from'];
 
         $countStmt = $this->db->getPdo()->prepare('SELECT COUNT(*) AS total' . $baseFrom . $condition['sql']);
         $countStmt->execute($condition['params']);

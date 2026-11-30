@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/AttendanceLocationService.php';
 
 class AttendanceService
 {
@@ -94,19 +95,11 @@ class AttendanceService
             throw new InvalidArgumentException('Karyawan tidak valid');
         }
 
-        // Validasi koordinat
-        if ($latitude === null || $latitude === '' || $longitude === null || $longitude === ''
-            || !is_numeric($latitude) || !is_numeric($longitude)) {
-            throw new InvalidArgumentException('Koordinat lokasi tidak valid');
-        }
-        $latitude = (float)$latitude;
-        $longitude = (float)$longitude;
-        if ($latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180) {
-            throw new InvalidArgumentException('Koordinat lokasi di luar rentang yang diizinkan');
-        }
-        if ($gpsAccuracy !== null && $gpsAccuracy !== '' && !is_numeric($gpsAccuracy)) {
-            $gpsAccuracy = null;
-        }
+        $locationService = new AttendanceLocationService($this->db->getPdo());
+        $checked = $locationService->validate($latitude, $longitude, $gpsAccuracy, $companyId);
+        $latitude = $checked['latitude'];
+        $longitude = $checked['longitude'];
+        $gpsAccuracy = $checked['gps_accuracy'];
 
         $today = Config::companyToday();
         $now = Config::companyNow();

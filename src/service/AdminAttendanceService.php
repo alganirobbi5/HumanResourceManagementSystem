@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
+require_once __DIR__ . '/AttendanceLocationService.php';
 
 class AdminAttendanceService
 {
@@ -71,9 +72,9 @@ class AdminAttendanceService
             throw new InvalidArgumentException('Identitas Admin HR tidak valid');
         }
 
-        $latitude = $this->validateCoordinate($latitude, -90, 90, 'latitude');
-        $longitude = $this->validateCoordinate($longitude, -180, 180, 'longitude');
-        $this->assertInsideOffice($latitude, $longitude, $companyId);
+        $checked = $this->assertInsideOffice($latitude, $longitude, $companyId, $gpsAccuracy);
+        $latitude = $checked['latitude'];
+        $longitude = $checked['longitude'];
 
         $tanggal = Config::companyToday();
         $now = Config::companyNow();
@@ -139,7 +140,7 @@ class AdminAttendanceService
     /**
      * Check-out Admin HR.
      */
-    public function checkOut($adminId, $waktuLokal, $latitude, $longitude, $selfie = null, $companyId = null)
+    public function checkOut($adminId, $waktuLokal, $latitude, $longitude, $selfie = null, $companyId = null, $gpsAccuracy = null)
     {
         if (!$adminId) {
             throw new InvalidArgumentException('Identitas Admin HR tidak valid');
@@ -149,9 +150,9 @@ class AdminAttendanceService
         $tanggal = $now->format('Y-m-d');
         $waktu = $now->format('H:i:s');
 
-        $latitude = $this->validateCoordinate($latitude, -90, 90, 'latitude');
-        $longitude = $this->validateCoordinate($longitude, -180, 180, 'longitude');
-        $this->assertInsideOffice($latitude, $longitude, $companyId);
+        $checked = $this->assertInsideOffice($latitude, $longitude, $companyId, $gpsAccuracy);
+        $latitude = $checked['latitude'];
+        $longitude = $checked['longitude'];
         $selfieData = AttendanceService::storeSelfie($selfie, $tanggal, $adminId, 'selfie_pulang', 'admin');
 
         $this->db->beginTransaction();
@@ -224,33 +225,10 @@ class AdminAttendanceService
         return $value;
     }
 
-    private function assertInsideOffice($latitude, $longitude, $companyId = null)
+    private function assertInsideOffice($latitude, $longitude, $companyId = null, $gpsAccuracy = null)
     {
-        $sql = 'SELECT latitude, longitude, radius_meter FROM office_locations';
-        $params = array();
-        if ($companyId !== null) {
-            $sql .= ' WHERE company_id = ?';
-            $params[] = (int)$companyId;
-        }
-        $lokasi = $this->db->selectAll($sql, $params);
-        foreach ($lokasi as $l) {
-            $lat = (float)$l['latitude'];
-            $lng = (float)$l['longitude'];
-            $radius = (float)$l['radius_meter'];
-
-            $dLat = deg2rad($lat - $latitude);
-            $dLng = deg2rad($lng - $longitude);
-            $a = sin($dLat / 2) * sin($dLat / 2) +
-                 cos(deg2rad($latitude)) * cos(deg2rad($lat)) *
-                 sin($dLng / 2) * sin($dLng / 2);
-            $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
-            $jarak = 6371000 * $c;
-
-            if ($jarak <= $radius) {
-                return true;
-            }
-        }
-        throw new InvalidArgumentException('Anda berada di luar area absensi yang diizinkan');
+        $locationService = new AttendanceLocationService($this->db->getPdo());
+        return $locationService->validate($latitude, $longitude, $gpsAccuracy, $companyId);
     }
 
     public function selfiePaths($id)
