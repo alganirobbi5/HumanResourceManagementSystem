@@ -147,6 +147,22 @@ try {
             $params[] = (int)$user['id'];
             $pdo->prepare('UPDATE users SET ' . implode(', ', $updates) . ' WHERE id = ?')->execute($params);
         }
+        if ($newHash !== null && $user['employee_id']) {
+            $employeePasswordColumn = $pdo->query("SHOW COLUMNS FROM employees LIKE 'password'")->fetch()
+                ? 'password'
+                : null;
+            if ($employeePasswordColumn !== null) {
+                $pdo->prepare('UPDATE employees SET `password` = ? WHERE id = ?')
+                    ->execute(array($password, (int)$user['employee_id']));
+            }
+        }
+        if ($newHash !== null && !empty($user['admin_id'])) {
+            $adminTable = $pdo->query("SHOW TABLES LIKE 'admins'");
+            if ($adminTable && $adminTable->fetch()) {
+                $pdo->prepare('UPDATE admins SET `password` = ? WHERE id = ?')
+                    ->execute(array($password, (int)$user['admin_id']));
+            }
+        }
         if ($username !== null && $user['employee_id']) {
             $pdo->prepare('UPDATE employees SET user_name = ? WHERE id = ?')
                 ->execute(array($username, (int)$user['employee_id']));
