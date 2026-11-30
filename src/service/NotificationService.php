@@ -55,7 +55,7 @@ class NotificationService
 
     public function notifyAllExceptSuperAdmin($title, $message, $type = 'general', $entityType = null, $entityId = null, $companyId = null)
     {
-        $sql = "SELECT id FROM users WHERE is_active = 1 AND (role IS NULL OR role <> 'super_admin')";
+        $sql = "SELECT id FROM users WHERE is_active = 1";
         $params = array();
         if ($companyId !== null) {
             $sql .= ' AND company_id = ?';
