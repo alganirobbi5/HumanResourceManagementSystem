@@ -560,9 +560,11 @@ class LeaveService
         if ($scope === 'leader') {
             $where[] = 'l.leader_user_id = ?';
             $params[] = (int)$userId;
-        } elseif ($scope === 'mine') {
-            $where[] = 'l.employee_id = ?';
-            $params[] = (int)$userId;
+        } elseif ($scope === 'mine' || $scope === 'self' || $scope === 'me') {
+            $where[] = (int)$userId > 0 ? 'l.employee_id = ?' : '1 = 0';
+            if ((int)$userId > 0) {
+                $params[] = (int)$userId;
+            }
         }
         if ($companyId !== null) {
             $where[] = 'l.company_id = ?';
@@ -570,7 +572,7 @@ class LeaveService
         }
 
         $search = '';
-        foreach (array('search', 'nama') as $key) {
+        foreach (array('search', 'keyword', 'nama', 'q') as $key) {
             if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
                 $search = trim((string)$filters[$key]);
                 break;
@@ -585,15 +587,45 @@ class LeaveService
             $params[] = $keyword;
         }
 
-        $date = isset($filters['date']) ? trim((string)$filters['date']) : '';
+        $date = '';
+        foreach (array('date', 'tanggal') as $key) {
+            if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
+                $date = trim((string)$filters[$key]);
+                break;
+            }
+        }
         if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
             $where[] = 'l.leave_from <= ? AND l.leave_to >= ?';
             $params[] = $date;
             $params[] = $date;
         }
 
+        $month = 0;
+        foreach (array('month', 'bulan') as $key) {
+            if (isset($filters[$key]) && (int)$filters[$key] > 0) {
+                $month = (int)$filters[$key];
+                break;
+            }
+        }
+        if ($month >= 1 && $month <= 12) {
+            $where[] = 'MONTH(l.leave_from) = ?';
+            $params[] = $month;
+        }
+
+        $year = 0;
+        foreach (array('year', 'tahun') as $key) {
+            if (isset($filters[$key]) && (int)$filters[$key] > 0) {
+                $year = (int)$filters[$key];
+                break;
+            }
+        }
+        if ($year >= 1970 && $year <= 9999) {
+            $where[] = 'YEAR(l.leave_from) = ?';
+            $params[] = $year;
+        }
+
         $category = '';
-        foreach (array('category', 'leave_category') as $key) {
+        foreach (array('category', 'kategori', 'leave_category') as $key) {
             if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
                 $category = trim((string)$filters[$key]);
                 break;
@@ -643,10 +675,10 @@ class LeaveService
     /** Riwayat cuti (tabel leaves) dengan filter dan pagination. */
     public function listLeavesPaged($scope, $userId, $companyId, $filters = array(), $page = 1, $limit = 10, $isHr = false)
     {
-        // Karyawan/leader tanpa parameter page eksplisit mendapat seluruh
-        // riwayatnya (terbaru lebih dulu), tanpa filter dan tanpa LIMIT 10.
-        if (!$isHr && !array_key_exists('page', $filters)) {
-            $rows = $this->listLeaves($scope, $userId, $companyId);
+        // Riwayat pribadi/leader tanpa parameter page eksplisit mendapat seluruh
+        // datanya (terbaru lebih dulu), tetap dengan filter, tanpa LIMIT 10.
+        if (in_array($scope, array('self', 'mine', 'me', 'leader'), true) && !array_key_exists('page', $filters)) {
+            $rows = $this->listLeaves($scope, $userId, $companyId, $filters);
             return array(
                 'data' => $rows,
                 'pagination' => array(
