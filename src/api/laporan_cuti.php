@@ -135,6 +135,23 @@ if ($category !== '' && strcasecmp($category, 'Semua') !== 0 && $hasCategory) {
     $where .= ' AND l.leave_category = ?';
     $params[] = $category;
 }
+$departmentId = isset($_GET['department_id']) ? (int)$_GET['department_id'] : 0;
+if ($departmentId > 0) {
+    $where .= ' AND e.department_id = ?';
+    $params[] = $departmentId;
+}
+$status = isset($_GET['status']) ? strtolower(trim((string)$_GET['status'])) : '';
+if ($status !== '' && !in_array($status, array('all', 'semua'), true)) {
+    $statusMap = array('pending' => 1, '1' => 1, 'approved' => 2, '2' => 2, 'rejected' => 3, '3' => 3);
+    if ($status === 'decided' || $status === 'selesai') {
+        $where .= ' AND l.status IN (2, 3)';
+    } elseif (isset($statusMap[$status])) {
+        $where .= ' AND l.status = ?';
+        $params[] = (int)$statusMap[$status];
+    }
+}
+
+$departmentJoin = ' LEFT JOIN departments d ON d.id = e.department_id';
 try {
     $col = $pdo->query("SHOW COLUMNS FROM leaves LIKE 'leader_user_id'");
     if ($col && $col->fetch() !== false) {
@@ -151,6 +168,7 @@ $query = "SELECT
             l.id,
             l.employee_id,
             TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
+            e.department_id, COALESCE(d.name, '-') AS department_name,
             l.type AS reason,
             l.leave_from,
             l.leave_to,
@@ -158,6 +176,7 @@ $query = "SELECT
             $extra
           FROM leaves l
           LEFT JOIN employees e ON e.id = l.employee_id
+          $departmentJoin
           $leaderJoin
           $where
           ORDER BY l.id DESC
@@ -166,6 +185,7 @@ $query = "SELECT
 $countStmt = $pdo->prepare(
     "SELECT COUNT(*) FROM leaves l
      LEFT JOIN employees e ON e.id = l.employee_id
+     $departmentJoin
      $leaderJoin
      $where"
 );
