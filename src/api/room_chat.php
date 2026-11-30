@@ -29,7 +29,8 @@ function chatRoomFields()
 {
     return 'r.id, r.company_id, r.room_type, r.room_name, r.user_one_id, r.user_two_id,
             r.created_at, r.updated_at,
-            (SELECT m.message FROM chat_messages m WHERE m.room_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+            (SELECT COALESCE(m.message, CONCAT("[Lampiran] ", COALESCE(m.attachment_name, "file")))
+             FROM chat_messages m WHERE m.room_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
             (SELECT m.created_at FROM chat_messages m WHERE m.room_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message_at';
 }
 
@@ -65,6 +66,191 @@ function chatEnsureGeneral(PDO $pdo, $companyKey)
     return (int)$pdo->lastInsertId();
 }
 
+function chatAttachmentUrl($path)
+{
+    $path = (string)$path;
+    if ($path === '' || strpos($path, 'data:') === 0) {
+        return null;
+    }
+    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+}
+
+function chatMimeMap()
+{
+    return array(
+        'pdf' => 'application/pdf',
+        'doc' => 'application/msword',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls' => 'application/vnd.ms-excel',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'mp4' => 'video/mp4',
+        'mov' => 'video/quicktime',
+        'mkv' => 'video/x-matroska'
+    );
+}
+
+function chatMimeForExtension($ext)
+{
+    $map = chatMimeMap();
+    return isset($map[$ext]) ? $map[$ext] : 'application/octet-stream';
+}
+
+function chatExtensionForMime($mime)
+{
+    $ext = array_search((string)$mime, chatMimeMap(), true);
+    return $ext === false ? '' : (string)$ext;
+}
+
+function chatStoreAttachmentBytes($original, $bytes, $mimeHint = '')
+{
+    $original = basename((string)$original);
+    $bytes = (string)$bytes;
+    if ($original === '' || $bytes === '') {
+        throw new InvalidArgumentException('Lampiran tidak valid', 422);
+    }
+    if (strlen($bytes) > 10 * 1024 * 1024) {
+        throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 10 MB)', 422);
+    }
+    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    if (!in_array($ext, array_keys(chatMimeMap()), true)) {
+        throw new InvalidArgumentException('Jenis lampiran tidak didukung', 422);
+    }
+    $dir = __DIR__ . '/../../uploads/chat';
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+        throw new RuntimeException('Folder lampiran chat tidak tersedia', 500);
+    }
+    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
+    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
+        $safeName = 'attachment.' . $ext;
+    }
+    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
+    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
+    if (@file_put_contents($destination, $bytes) === false) {
+        throw new RuntimeException('Gagal menyimpan lampiran chat', 500);
+    }
+    $mime = trim((string)$mimeHint);
+    if ($mime === '' || strpos($mime, '/') === false) {
+        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
+    }
+    if ($mime === '' || $mime === 'application/octet-stream') {
+        $mime = chatMimeForExtension($ext);
+    }
+    return array(
+        'name' => $original,
+        'path' => 'uploads/chat/' . $storedName,
+        'mime' => $mime
+    );
+}
+
+function chatSaveAttachment(array $file)
+{
+    $original = isset($file['name']) ? basename((string)$file['name']) : '';
+    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+    if ($original === '' || $tmp === '' || !is_uploaded_file($tmp)) {
+        throw new InvalidArgumentException('Lampiran tidak valid', 422);
+    }
+    if ((int)(isset($file['error']) ? $file['error'] : 0) !== UPLOAD_ERR_OK) {
+        throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
+    }
+    $bytes = @file_get_contents($tmp);
+    if ($bytes === false) {
+        throw new RuntimeException('Gagal membaca lampiran', 500);
+    }
+    return chatStoreAttachmentBytes(
+        $original,
+        $bytes,
+        isset($file['type']) ? (string)$file['type'] : ''
+    );
+}
+
+function chatDecodeDataUrl($value, &$mime)
+{
+    $raw = trim((string)$value);
+    $mime = '';
+    $payload = $raw;
+    if (strpos($raw, 'data:') === 0) {
+        $pos = strpos($raw, ';base64,');
+        if ($pos === false) {
+            return null;
+        }
+        $header = substr($raw, 5, $pos - 5);
+        if (strpos($header, '/') !== false) {
+            $mime = $header;
+        }
+        $payload = substr($raw, $pos + 8);
+    }
+    $payload = preg_replace('/\s+/', '', $payload);
+    if ($payload === '' || !preg_match('/^[A-Za-z0-9+\/=]+$/', $payload)) {
+        return null;
+    }
+    $bytes = base64_decode($payload, true);
+    return $bytes === false ? null : $bytes;
+}
+
+function chatNormalizeUpload(array $file)
+{
+    if (isset($file['name']) && is_array($file['name'])) {
+        return array(
+            'name' => isset($file['name'][0]) ? $file['name'][0] : '',
+            'type' => isset($file['type'][0]) ? $file['type'][0] : '',
+            'tmp_name' => isset($file['tmp_name'][0]) ? $file['tmp_name'][0] : '',
+            'error' => isset($file['error'][0]) ? $file['error'][0] : UPLOAD_ERR_NO_FILE,
+            'size' => isset($file['size'][0]) ? $file['size'][0] : 0
+        );
+    }
+    return $file;
+}
+
+function chatResolveAttachment(array $body)
+{
+    foreach (array('attachment', 'file', 'attachments') as $key) {
+        if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
+            continue;
+        }
+        $file = chatNormalizeUpload($_FILES[$key]);
+        if ((int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        return chatSaveAttachment($file);
+    }
+
+    foreach (array('attachment', 'file') as $key) {
+        if (!isset($body[$key]) || !is_string($body[$key]) || trim($body[$key]) === '') {
+            continue;
+        }
+        $name = isset($body[$key . '_name']) ? trim((string)$body[$key . '_name']) : '';
+        $mime = '';
+        $bytes = chatDecodeDataUrl($body[$key], $mime);
+        if ($bytes === null) {
+            continue;
+        }
+        if ($name === '') {
+            $ext = chatExtensionForMime($mime);
+            $name = $ext !== '' ? 'attachment.' . $ext : 'attachment.bin';
+        }
+        return chatStoreAttachmentBytes($name, $bytes, $mime);
+    }
+
+    if (isset($body['attachment_data']) && is_string($body['attachment_data']) && trim($body['attachment_data']) !== '') {
+        $name = isset($body['attachment_name']) ? trim((string)$body['attachment_name']) : '';
+        $mime = isset($body['attachment_mime']) ? trim((string)$body['attachment_mime']) : '';
+        $bytes = chatDecodeDataUrl($body['attachment_data'], $mime);
+        if ($bytes !== null) {
+            if ($name === '') {
+                $ext = chatExtensionForMime($mime);
+                $name = $ext !== '' ? 'attachment.' . $ext : 'attachment.bin';
+            }
+            return chatStoreAttachmentBytes($name, $bytes, $mime);
+        }
+    }
+
+    return null;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
     try {
@@ -84,8 +270,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             $sql .= ' ORDER BY created_at ASC, id ASC';
             $stmt = $pdo->prepare($sql);
             $stmt->execute($params);
+            $messages = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($messages as &$message) {
+                $message['attachment_url'] = chatAttachmentUrl(
+                    isset($message['attachment_path']) ? $message['attachment_path'] : ''
+                );
+            }
+            unset($message);
             Json::ok('OK', array(
-                'data' => $stmt->fetchAll(PDO::FETCH_ASSOC),
+                'data' => $messages,
                 'room' => array(
                     'id' => (int)$room['id'],
                     'room_type' => $room['room_type'],
@@ -194,8 +387,9 @@ try {
     if ($action === 'send') {
         $roomId = isset($body['room_id']) ? (int)$body['room_id'] : 0;
         $message = isset($body['message']) ? trim((string)$body['message']) : '';
-        if ($roomId <= 0 || $message === '') {
-            Json::error('room_id dan pesan wajib diisi', 422);
+        $attachment = chatResolveAttachment($body);
+        if ($roomId <= 0 || ($message === '' && $attachment === null)) {
+            Json::error('room_id serta pesan atau lampiran wajib diisi', 422);
         }
         chatEnsureGeneral($pdo, $companyKey);
         $room = chatFindRoom($pdo, $companyKey, $roomId);
@@ -204,10 +398,22 @@ try {
         }
         $pdo->beginTransaction();
         $stmt = $pdo->prepare(
-            'INSERT INTO chat_messages (room_id, company_id, sender_user_id, sender_name, sender_role, message, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, NOW())'
+            'INSERT INTO chat_messages
+             (room_id, company_id, sender_user_id, sender_name, sender_role, message,
+              attachment_name, attachment_path, attachment_mime, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())'
         );
-        $stmt->execute(array($roomId, $companyKey, $userId, $senderName, $role, mb_substr($message, 0, 5000)));
+        $stmt->execute(array(
+            $roomId,
+            $companyKey,
+            $userId,
+            $senderName,
+            $role,
+            $message !== '' ? mb_substr($message, 0, 5000) : null,
+            $attachment ? $attachment['name'] : null,
+            $attachment ? $attachment['path'] : null,
+            $attachment ? $attachment['mime'] : null
+        ));
         $messageId = (int)$pdo->lastInsertId();
         $pdo->prepare('UPDATE chat_rooms SET updated_at = NOW() WHERE id = ? AND company_id = ?')
             ->execute(array($roomId, $companyKey));
@@ -218,11 +424,25 @@ try {
             'sender_user_id' => $userId,
             'sender_name' => $senderName,
             'sender_role' => $role,
-            'message' => $message
+            'message' => $message,
+            'attachment_name' => $attachment ? $attachment['name'] : null,
+            'attachment_path' => $attachment ? $attachment['path'] : null,
+            'attachment_url' => $attachment ? chatAttachmentUrl($attachment['path']) : null,
+            'attachment_mime' => $attachment ? $attachment['mime'] : null
         )));
     }
 
     Json::error('Aksi tidak dikenal', 400);
+} catch (InvalidArgumentException $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
+} catch (RuntimeException $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    Json::error($e->getMessage(), 500);
 } catch (PDOException $e) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();
