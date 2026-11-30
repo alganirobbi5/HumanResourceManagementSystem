@@ -6,11 +6,13 @@ require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/../service/AttendanceReportService.php';
 require_once __DIR__ . '/../service/RateLimiter.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApi();
 $method = $_SERVER['REQUEST_METHOD'];
 $service = new AttendanceService();
-$companyId = Auth::companyId();
+$locationService = new AttendanceLocationService(DBConnection::get());
+$companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
 if ($method === 'GET') {
     $scope = isset($_GET['scope']) ? $_GET['scope'] : 'me';

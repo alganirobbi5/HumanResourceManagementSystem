@@ -15,9 +15,12 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AdminAttendanceService.php';
 require_once __DIR__ . '/../service/RateLimiter.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApiAdmin();
 $adminId = Auth::adminId();
+$locationService = new AttendanceLocationService(DBConnection::pdo());
+$companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
 if (!RateLimiter::allow('attendance_admin', Config::RATE_LIMIT_ATTENDANCE_SECONDS)) {
     Json::error('Terlalu sering mengirim absensi, tunggu beberapa saat', 429);
@@ -32,7 +35,7 @@ $selfie = isset($data['selfie']) ? $data['selfie'] : null;
 
 try {
     $service = new AdminAttendanceService();
-    $status = $service->checkIn($adminId, $latitude, $longitude, $gpsAccuracy, $requestId, $selfie, Auth::companyId());
+    $status = $service->checkIn($adminId, $latitude, $longitude, $gpsAccuracy, $requestId, $selfie, $companyId);
     http_response_code(201);
     echo json_encode([
         'success' => true,

@@ -9,10 +9,12 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
-$companyId = Auth::companyId();
+$locationService = new AttendanceLocationService(DBConnection::pdo());
+$companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
 $data = Json::readRequest();
 
@@ -30,7 +32,8 @@ if ($isHrAdmin) {
             isset($data['latitude']) ? $data['latitude'] : null,
             isset($data['longitude']) ? $data['longitude'] : null,
             isset($data['selfie']) ? $data['selfie'] : null,
-            Auth::companyId()
+            $companyId,
+            isset($data['gps_accuracy']) ? $data['gps_accuracy'] : null
         );
         $totalJam = null;
         if ($status['jam_masuk'] && $status['jam_pulang']) {
@@ -69,21 +72,18 @@ if (!$employee_id) {
     Json::error('Akun ini tidak terhubung ke data karyawan', 400);
 }
 
-if (!isset($data['latitude']) || trim((string)$data['latitude']) === '' ||
-    !isset($data['longitude']) || trim((string)$data['longitude']) === '') {
-    Json::error('latitude dan longitude wajib diisi', 400);
+try {
+    $checkedLocation = $locationService->validate(
+        isset($data['latitude']) ? $data['latitude'] : null,
+        isset($data['longitude']) ? $data['longitude'] : null,
+        isset($data['gps_accuracy']) ? $data['gps_accuracy'] : null,
+        $companyId
+    );
+} catch (InvalidArgumentException $e) {
+    Json::error($e->getMessage(), (int)$e->getCode() === 400 ? 400 : 422);
 }
-
-if (!is_numeric($data['latitude']) || !is_numeric($data['longitude'])) {
-    Json::error('Koordinat GPS tidak valid', 422);
-}
-
-$lat = (float)$data['latitude'];
-$lng = (float)$data['longitude'];
-
-if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
-    Json::error('Koordinat GPS berada di luar rentang yang valid', 422);
-}
+$lat = $checkedLocation['latitude'];
+$lng = $checkedLocation['longitude'];
 
 $tanggal = Config::companyToday();
 $waktu_sekarang = Config::companyNow()->format('H:i:s');

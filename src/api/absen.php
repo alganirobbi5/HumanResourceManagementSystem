@@ -9,10 +9,12 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
-$companyId = Auth::companyId();
+$locationService = new AttendanceLocationService(DBConnection::pdo());
+$companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
 if (!$employee_id) {
     Json::error('Akun ini tidak terhubung ke data karyawan', 400);
@@ -61,55 +63,25 @@ if ($isHrAdmin) {
     }
 }
 
-if (!isset($data['latitude']) || trim((string)$data['latitude']) === '' ||
-    !isset($data['longitude']) || trim((string)$data['longitude']) === '') {
-    Json::error('latitude dan longitude wajib diisi', 400);
+try {
+    $checkedLocation = $locationService->validate(
+        isset($data['latitude']) ? $data['latitude'] : null,
+        isset($data['longitude']) ? $data['longitude'] : null,
+        isset($data['gps_accuracy']) ? $data['gps_accuracy'] : null,
+        $companyId
+    );
+} catch (InvalidArgumentException $e) {
+    Json::error($e->getMessage(), (int)$e->getCode() === 400 ? 400 : 422);
 }
-
-if (!is_numeric($data['latitude']) || !is_numeric($data['longitude'])) {
-    Json::error('Koordinat GPS tidak valid', 422);
-}
-
-$lat = (float)$data['latitude'];
-$lng = (float)$data['longitude'];
-
-if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
-    Json::error('Koordinat GPS berada di luar rentang yang valid', 422);
-}
+$lat = $checkedLocation['latitude'];
+$lng = $checkedLocation['longitude'];
+$gpsAccuracy = $checkedLocation['gps_accuracy'];
 
 $tanggal = Config::companyToday();
 $waktu_sekarang = Config::companyNow()->format('H:i:s');
 
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
-require_once __DIR__ . '/../service/CompanyMasterService.php';
-$master = new CompanyMasterService($pdo);
-$lokasi_kantor = $master->officeLocations($companyId);
-
-$is_dalam_radius = false;
-foreach ($lokasi_kantor as $lokasi) {
-    $kantor_lat = (float)$lokasi['latitude'];
-    $kantor_lng = (float)$lokasi['longitude'];
-    $radius_maksimal = (float)$lokasi['radius_meter'];
-
-    $delta_lat = deg2rad($kantor_lat - $lat);
-    $delta_lng = deg2rad($kantor_lng - $lng);
-    $a = sin($delta_lat / 2) * sin($delta_lat / 2) +
-         cos(deg2rad($lat)) * cos(deg2rad($kantor_lat)) *
-         sin($delta_lng / 2) * sin($delta_lng / 2);
-    $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
-    $jarak_meter = 6371000 * $c;
-
-    if ($jarak_meter <= $radius_maksimal) {
-        $is_dalam_radius = true;
-        break;
-    }
-}
-
-if (!$is_dalam_radius) {
-    Json::error('Anda berada di luar area absensi yang diizinkan.', 400);
-}
 
 $filterDeletedCek = '';
 $colDeleted = $pdo->query("SHOW COLUMNS FROM attendances LIKE 'deleted_at'");
@@ -147,8 +119,7 @@ $selfie = AttendanceService::storeSelfie(
 );
 
 $optional = array(
-    'gps_accuracy' => isset($data['gps_accuracy']) && is_numeric($data['gps_accuracy'])
-        ? (float)$data['gps_accuracy'] : null,
+    'gps_accuracy' => $gpsAccuracy > 0 ? $gpsAccuracy : null,
     'selfie_path' => $selfie ? $selfie['path'] : null,
     'selfie_mime_type' => $selfie ? $selfie['mime_type'] : null,
 );
