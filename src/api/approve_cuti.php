@@ -113,7 +113,7 @@ try {
         ? $leave['leave_category']
         : 'Cuti Tahunan';
     if ($decision === 'approved') {
-        if (LeaveCategoryService::deductsQuota($category) && (float)$leave['total_leave'] > 0) {
+        if (LeaveCategoryService::deductsQuota($category, $companyId, $pdo) && (float)$leave['total_leave'] > 0) {
             $days = (float)$leave['total_leave'];
             if ($pdo->query("SHOW TABLES LIKE 'employee_leaves'")->fetchColumn()) {
                 $remainingColumn = $pdo->query("SHOW COLUMNS FROM employee_leaves LIKE 'remaining_leave'")->fetch()

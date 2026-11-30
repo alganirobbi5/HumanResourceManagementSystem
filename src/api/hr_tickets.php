@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../service/CompanyOptionService.php';
 
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
@@ -392,6 +393,18 @@ try {
         $reason = isset($body['reason']) ? trim((string)$body['reason']) : '';
         if ($requestType === '' || $reason === '') {
             Json::error('Jenis permintaan dan alasan wajib diisi', 422);
+        }
+        if ($companyId !== null) {
+            $resolvedType = CompanyOptionService::resolveLabel(
+                CompanyOptionService::GROUP_TICKET,
+                $requestType,
+                $companyId,
+                $pdo
+            );
+            if ($resolvedType === null) {
+                Json::error('Jenis permintaan tidak valid', 422);
+            }
+            $requestType = $resolvedType;
         }
         $attachment = ticketResolveAttachment($body);
         $pipeline = isset($body['pipeline_status']) ? strtolower(trim((string)$body['pipeline_status'])) : '';
