@@ -42,6 +42,11 @@ try {
         Json::error('Pengumuman tidak ditemukan', 404);
     }
 
+    $stmtNotifikasi = $pdo->prepare(
+        "DELETE FROM notifications WHERE related_entity_type = 'notice' AND related_entity_id = ?"
+    );
+    $stmtNotifikasi->execute(array($id));
+
     echo json_encode([
         "success" => true,
         "message" => "Pengumuman berhasil dihapus"
