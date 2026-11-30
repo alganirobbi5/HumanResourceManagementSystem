@@ -33,8 +33,16 @@ try {
     if ($col && $col->fetch()) {
         $fields .= ', n.attachment';
     }
+    $joinPembuat = '';
+    $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'insert_by'");
+    if ($col && $col->fetch()) {
+        $joinPembuat = ' LEFT JOIN employees pembuat ON pembuat.user_name = n.insert_by';
+        $fields .= ', COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), n.insert_by, "HR") AS created_by';
+    } else {
+        $fields .= ', "HR" AS created_by';
+    }
     $sql = 'SELECT ' . $fields . ' FROM notices n
-            LEFT JOIN companies c ON c.id = n.company_id';
+            LEFT JOIN companies c ON c.id = n.company_id' . $joinPembuat;
     $params = array();
     if (!$isSuperAdmin) {
         if ($companyId !== null) {
