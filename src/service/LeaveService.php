@@ -543,8 +543,23 @@ class LeaveService
     }
 
     /** Riwayat cuti (tabel leaves) dengan filter dan pagination. */
-    public function listLeavesPaged($scope, $userId, $companyId, $filters = array(), $page = 1, $limit = 10)
+    public function listLeavesPaged($scope, $userId, $companyId, $filters = array(), $page = 1, $limit = 10, $isHr = false)
     {
+        // Karyawan/leader tanpa parameter page eksplisit mendapat seluruh
+        // riwayatnya (terbaru lebih dulu), tanpa filter dan tanpa LIMIT 10.
+        if (!$isHr && !array_key_exists('page', $filters)) {
+            $rows = $this->listLeaves($scope, $userId, $companyId);
+            return array(
+                'data' => $rows,
+                'pagination' => array(
+                    'page' => 1,
+                    'limit' => max(1, count($rows)),
+                    'total_items' => count($rows),
+                    'total_pages' => 1
+                )
+            );
+        }
+
         $page = max(1, (int)$page);
         $limit = min(100, max(1, (int)$limit));
         $offset = ($page - 1) * $limit;
