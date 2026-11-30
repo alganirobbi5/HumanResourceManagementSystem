@@ -354,6 +354,39 @@ $actorName = ticketActorName($user);
 $actorRole = strtolower((string)Auth::role());
 
 try {
+    if ($action === 'update_type') {
+        if (!$isHr) {
+            Json::error('Hanya HR yang dapat mengubah jenis request', 403);
+        }
+        $ticketId = isset($body['ticket_id']) ? (int)$body['ticket_id']
+            : (isset($body['id']) ? (int)$body['id'] : 0);
+        $requestType = isset($body['request_type']) ? trim((string)$body['request_type'])
+            : (isset($body['type']) ? trim((string)$body['type']) : '');
+        if ($ticketId <= 0 || $requestType === '') {
+            Json::error('ticket_id dan jenis request wajib diisi', 422);
+        }
+        $select = 'SELECT id, ticket_number, request_type FROM hr_tickets WHERE id = ?';
+        $params = array($ticketId);
+        if ($companyId !== null) {
+            $select .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $stmt = $pdo->prepare($select . ' LIMIT 1');
+        $stmt->execute($params);
+        $ticket = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$ticket) {
+            Json::error('Tiket tidak ditemukan', 404);
+        }
+        $requestType = mb_substr($requestType, 0, 80);
+        $pdo->prepare(
+            'UPDATE hr_tickets SET request_type = ?, updated_at = NOW() WHERE id = ?'
+        )->execute(array($requestType, $ticketId));
+        Json::ok('Jenis request tiket diperbarui', array('data' => array(
+            'ticket_id' => $ticketId,
+            'request_type' => $requestType
+        )));
+    }
+
     if ($action === 'create') {
         $requestType = isset($body['request_type']) ? trim((string)$body['request_type']) : '';
         $reason = isset($body['reason']) ? trim((string)$body['reason']) : '';
