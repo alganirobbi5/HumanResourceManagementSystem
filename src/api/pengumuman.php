@@ -36,10 +36,14 @@ try {
     $joinPembuat = '';
     $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'insert_by'");
     if ($col && $col->fetch()) {
-        $joinPembuat = ' LEFT JOIN employees pembuat ON pembuat.user_name = n.insert_by';
-        $fields .= ', COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), n.insert_by, "HR") AS created_by';
+        $joinPembuat = ' LEFT JOIN users pembuat_user ON pembuat_user.username = n.insert_by'
+            . ' LEFT JOIN employees pembuat ON pembuat.id = pembuat_user.employee_id';
+        $namaPembuat = 'COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), pembuat_user.username, n.insert_by, "-")';
+        $fields .= ', COALESCE(pembuat_user.role, "HR") AS created_by_role'
+            . ', ' . $namaPembuat . ' AS created_by_nama'
+            . ', COALESCE(' . $namaPembuat . ', "HR") AS created_by';
     } else {
-        $fields .= ', "HR" AS created_by';
+        $fields .= ', "HR" AS created_by_role, "HR" AS created_by_nama, "HR" AS created_by';
     }
     $sql = 'SELECT ' . $fields . ' FROM notices n
             LEFT JOIN companies c ON c.id = n.company_id' . $joinPembuat;
