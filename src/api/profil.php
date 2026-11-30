@@ -13,6 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
+require_once __DIR__ . '/../service/EmployeeLeaveQuotaService.php';
 
 $user = Auth::requireApi();
 $isHr = (isset($user['role']) && $user['role'] === 'hr');
@@ -124,11 +125,15 @@ if (!$isHr) {
     $profil['nama_lengkap'] = trim($profil['first_name'] . ' ' . $profil['last_name']);
     $profil['phone'] = (string)(isset($profil['phone']) ? $profil['phone'] : '');
 
-    // Cek sisa cuti
-    $stmtCuti = $pdo->prepare("SELECT remaining_leave FROM employee_leaves WHERE employee_id = ? LIMIT 1");
-    $stmtCuti->execute([$my_employee_id]);
-    $cuti = $stmtCuti->fetch(PDO::FETCH_ASSOC);
-    $profil['sisa_cuti'] = $cuti ? (int)$cuti['remaining_leave'] : 0;
+    // Kuota cuti akun yang sedang login (sumber utama: employee_leaves).
+    $quotaService = new EmployeeLeaveQuotaService($pdo);
+    $quota = $quotaService->summary($my_employee_id, $profil['username'], $profil['nama_lengkap']);
+    $profil['sisa_cuti'] = $quota['remaining_leave'];
+    $profil['username'] = $quota['username'];
+    $profil['full_name'] = $quota['full_name'];
+    $profil['remaining_leave'] = $quota['remaining_leave'];
+    $profil['total_leave_yearly'] = $quota['total_leave_yearly'];
+    $profil['used_leave'] = $quota['used_leave'];
 
     http_response_code(200);
     echo json_encode([
@@ -167,11 +172,15 @@ if ($isHr && $employee_id_from_client) {
     $profil['nama_lengkap'] = trim($profil['first_name'] . ' ' . $profil['last_name']);
     $profil['phone'] = (string)(isset($profil['phone']) ? $profil['phone'] : '');
 
-    // Cek sisa cuti
-    $stmtCuti = $pdo->prepare("SELECT remaining_leave FROM employee_leaves WHERE employee_id = ? LIMIT 1");
-    $stmtCuti->execute([$target_employee_id]);
-    $cuti = $stmtCuti->fetch(PDO::FETCH_ASSOC);
-    $profil['sisa_cuti'] = $cuti ? (int)$cuti['remaining_leave'] : 0;
+    // Kuota cuti karyawan tujuan (sumber utama: employee_leaves).
+    $quotaService = new EmployeeLeaveQuotaService($pdo);
+    $quota = $quotaService->summary($target_employee_id, $profil['username'], $profil['nama_lengkap']);
+    $profil['sisa_cuti'] = $quota['remaining_leave'];
+    $profil['username'] = $quota['username'];
+    $profil['full_name'] = $quota['full_name'];
+    $profil['remaining_leave'] = $quota['remaining_leave'];
+    $profil['total_leave_yearly'] = $quota['total_leave_yearly'];
+    $profil['used_leave'] = $quota['used_leave'];
 
     http_response_code(200);
     echo json_encode([
@@ -207,6 +216,10 @@ if ($isHr && !$employee_id_from_client) {
         'email' => $email,
         'phone' => '',
         'sisa_cuti' => 0,
+        'full_name' => $user['display_name'],
+        'remaining_leave' => 0,
+        'total_leave_yearly' => 0,
+        'used_leave' => 0,
     )));
 }
 

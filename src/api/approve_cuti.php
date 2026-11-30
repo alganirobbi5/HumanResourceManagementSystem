@@ -58,7 +58,8 @@ try {
     if (!$leave) {
         Json::error('Pengajuan cuti tidak ditemukan', 404);
     }
-    if (in_array((string)$leave['status'], array('2', '3', 'approved', 'rejected'), true)) {
+    $statusSekarang = strtolower(trim((string)$leave['status']));
+    if ($statusSekarang !== '1' && $statusSekarang !== 'pending') {
         Json::error('Pengajuan sudah diproses sebelumnya', 409);
     }
     if (!empty($leave['leader_user_id']) && (int)$leave['leader_user_id'] !== (int)$leaderUserId) {
@@ -93,12 +94,19 @@ try {
         $params[] = $value;
     }
     $params[] = $leaveId;
-    $updateSql = 'UPDATE leaves SET ' . implode(', ', $set) . ' WHERE id = ?';
+    $updateSql = 'UPDATE leaves SET ' . implode(', ', $set) . ' WHERE id = ? AND status = 1';
     if ($companyId !== null) {
         $updateSql .= ' AND company_id = ?';
         $params[] = (int)$companyId;
     }
-    $pdo->prepare($updateSql)->execute($params);
+    $updateStmt = $pdo->prepare($updateSql);
+    $updateStmt->execute($params);
+    if ($updateStmt->rowCount() < 1) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        Json::error('Pengajuan sudah diproses sebelumnya', 409);
+    }
 
     $quotaDeducted = false;
     $category = $hasCategory && isset($leave['leave_category']) && $leave['leave_category'] !== ''
@@ -115,24 +123,30 @@ try {
                     . $remainingColumn . ' - ?) WHERE employee_id = ?')
                     ->execute(array($days, (int)$leave['employee_id']));
             }
-            $year = (int)date('Y', strtotime($leave['leave_from']));
+            $year = (int)Config::companyNow()->format('Y');
             $balanceSql = 'SELECT id FROM leave_balances
                            WHERE employee_id = ? AND leave_type = ? AND entitlement_year = ?';
             $balanceParams = array((int)$leave['employee_id'], Config::LEAVE_TYPE_DEFAULT, $year);
-            if ($companyId !== null) {
-                $balanceSql .= ' AND company_id = ?';
-                $balanceParams[] = (int)$companyId;
-            }
             $balanceStmt = $pdo->prepare($balanceSql . ' LIMIT 1');
             $balanceStmt->execute($balanceParams);
             $balanceId = (int)$balanceStmt->fetchColumn();
+            if ($balanceId <= 0) {
+                $insertSql = 'INSERT INTO leave_balances
+                              (employee_id, leave_type, entitlement_year, entitled_days, used_days)';
+                $insertParams = array(
+                    (int)$leave['employee_id'],
+                    Config::LEAVE_TYPE_DEFAULT,
+                    $year,
+                    Config::LEAVE_ENTITLEMENT_DEFAULT,
+                    0
+                );
+                $insertSql .= ') VALUES (' . implode(', ', array_fill(0, count($insertParams), '?')) . ')';
+                $pdo->prepare($insertSql)->execute($insertParams);
+                $balanceId = (int)$pdo->lastInsertId();
+            }
             if ($balanceId > 0) {
                 $balanceUpdate = 'UPDATE leave_balances SET used_days = used_days + ?, updated_at = NOW() WHERE id = ?';
                 $balanceUpdateParams = array($days, $balanceId);
-                if ($companyId !== null) {
-                    $balanceUpdate .= ' AND company_id = ?';
-                    $balanceUpdateParams[] = (int)$companyId;
-                }
                 $pdo->prepare($balanceUpdate)->execute($balanceUpdateParams);
                 $quotaDeducted = true;
             }

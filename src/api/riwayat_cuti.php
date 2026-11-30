@@ -25,26 +25,26 @@ if ($scope === 'leader') {
     if (!$leaders->isLeader((int)$user['id'], $companyId)) {
         Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
     }
-    Json::ok('Pengajuan cuti yang ditujukan kepada Anda', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit));
+    Json::ok('Pengajuan cuti yang ditujukan kepada Anda', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit, $isHr));
 }
 
 if ($scope === 'all') {
     if (!$isHr) {
         Json::error('Anda tidak memiliki izin melihat seluruh pengajuan cuti', 403);
     }
-    Json::ok('Riwayat cuti seluruh karyawan', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit));
+    Json::ok('Riwayat cuti seluruh karyawan', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
 }
 
 if ($employeeId !== null) {
-    Json::ok('Riwayat cuti berhasil diambil', $service->listLeavesPaged('mine', (int)$employeeId, $companyId, $filters, $page, $limit));
+    Json::ok('Riwayat cuti berhasil diambil', $service->listLeavesPaged('mine', (int)$employeeId, $companyId, $filters, $page, $limit, $isHr));
 }
 
 if ($leaders->isLeader((int)$user['id'], $companyId)) {
-    Json::ok('Pengajuan cuti yang ditujukan kepada Anda', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit));
+    Json::ok('Pengajuan cuti yang ditujukan kepada Anda', $service->listLeavesPaged('leader', (int)$user['id'], $companyId, $filters, $page, $limit, $isHr));
 }
 
 if ($isHr) {
-    Json::ok('Riwayat cuti seluruh karyawan', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit));
+    Json::ok('Riwayat cuti seluruh karyawan', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
 }
 
 Json::error('Akun ini tidak terhubung ke data karyawan', 400);
