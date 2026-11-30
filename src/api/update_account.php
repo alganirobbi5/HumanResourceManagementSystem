@@ -75,10 +75,18 @@ try {
 
     $newHash = null;
     if ($password !== null) {
-        $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1');
+        $passwordColumns = 'password_hash';
+        if ((bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'Password'")->fetch()) {
+            $passwordColumns .= ', `Password`';
+        }
+        $stmt = $pdo->prepare('SELECT ' . $passwordColumns . ' FROM users WHERE id = ? LIMIT 1');
         $stmt->execute(array((int)$user['id']));
-        $hash = (string)$stmt->fetchColumn();
-        if ($hash === '' || !password_verify($currentPassword, $hash)) {
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $hash = $row ? (string)$row['password_hash'] : '';
+        $legacyPassword = $row && isset($row['Password']) ? (string)$row['Password'] : '';
+        $passwordOk = ($legacyPassword !== '' && hash_equals($legacyPassword, $currentPassword))
+            || password_verify($currentPassword, $hash);
+        if (!$passwordOk) {
             Json::error('Password saat ini tidak sesuai', 422);
         }
         $newHash = password_hash($password, PASSWORD_BCRYPT);
