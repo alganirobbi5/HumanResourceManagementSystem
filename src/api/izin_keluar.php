@@ -15,6 +15,7 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/IzinKeluarService.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
 require_once __DIR__ . '/../service/AdminLeaveIdentityService.php';
+require_once __DIR__ . '/../service/CompanyOptionService.php';
 
 $user = Auth::requireApi();
 $userId = Auth::userId();
@@ -64,6 +65,20 @@ if ($method === 'POST') {
     $leaderUserId = isset($data['leader_user_id']) ? (int)$data['leader_user_id'] : 0;
     if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
         Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
+    }
+    $kategoriInput = isset($data['kategori']) ? trim((string)$data['kategori'])
+        : (isset($data['category']) ? trim((string)$data['category']) : '');
+    if ($kategoriInput !== '' && $companyId !== null) {
+        $kategori = CompanyOptionService::resolveLabel(
+            CompanyOptionService::GROUP_IZIN,
+            $kategoriInput,
+            $companyId,
+            DBConnection::pdo()
+        );
+        if ($kategori === null) {
+            Json::error('Kategori izin keluar tidak valid', 422);
+        }
+        $data['kategori'] = $kategori;
     }
     try {
         $row = $service->createRequest((int)$pemohonEmployeeId, $data, $companyId, (int)$user['id']);

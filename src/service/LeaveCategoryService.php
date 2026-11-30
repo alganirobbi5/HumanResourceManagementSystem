@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/CompanyOptionService.php';
+
 class LeaveCategoryService
 {
     const HALF_DAY = 'Cuti Setengah Hari';
@@ -17,16 +19,59 @@ class LeaveCategoryService
         );
     }
 
+    public static function key($label)
+    {
+        return CompanyOptionService::key($label);
+    }
+
+    private static function defaultMap()
+    {
+        $map = array();
+        foreach (self::categories() as $label) {
+            $map[self::key($label)] = array(
+                'label' => $label,
+                'deducts_quota' => in_array($label, array(self::ANNUAL, self::HALF_DAY), true) ? 1 : 0,
+                'is_half_day' => $label === self::HALF_DAY ? 1 : 0
+            );
+        }
+        return $map;
+    }
+
+    private static function categoryMap($companyId = null, PDO $pdo = null)
+    {
+        if ($companyId === null) {
+            try {
+                require_once __DIR__ . '/../common/Auth.php';
+                $companyId = Auth::companyId();
+            } catch (Exception $e) {
+                $companyId = null;
+            }
+        }
+        if ($companyId === null) {
+            return self::defaultMap();
+        }
+        try {
+            $custom = CompanyOptionService::map(CompanyOptionService::GROUP_LEAVE, $companyId, $pdo, true);
+        } catch (Exception $e) {
+            return self::defaultMap();
+        }
+        return $custom ? $custom : self::defaultMap();
+    }
+
     /** Validasi kategori, jam, dan tanggal; mengembalikan nilai siap simpan. */
-    public static function normalize($category, $startDate, $endDate, $startTime = null, $endTime = null)
+    public static function normalize($category, $startDate, $endDate, $startTime = null, $endTime = null, $companyId = null, PDO $pdo = null)
     {
         $category = trim((string)$category);
         if ($category === '') {
             $category = self::ANNUAL;
         }
-        if (!in_array($category, self::categories(), true)) {
+        $map = self::categoryMap($companyId, $pdo);
+        $key = self::key($category);
+        if (!isset($map[$key])) {
             throw new InvalidArgumentException('Kategori cuti tidak valid', 422);
         }
+        $option = $map[$key];
+        $category = $option['label'];
         if (!self::isValidDate($startDate) || !self::isValidDate($endDate)) {
             throw new InvalidArgumentException('Format tanggal tidak valid', 422);
         }
@@ -40,7 +85,8 @@ class LeaveCategoryService
             $endTime = null;
         }
 
-        if ($category !== self::HALF_DAY) {
+        $halfDay = (int)$option['is_half_day'] === 1 || $category === self::HALF_DAY;
+        if (!$halfDay) {
             return array(
                 'leave_category' => $category,
                 'start_date' => $startDate,
@@ -84,9 +130,25 @@ class LeaveCategoryService
         return (bool)preg_match('/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', (string)$value);
     }
 
-    /** Hanya Cuti Tahunan dan Cuti Setengah Hari yang memotong kuota. */
-    public static function deductsQuota($category)
+    /** Cuti Tahunan/Cuti Setengah Hari atau kategori dengan deducts_quota=1 memotong kuota. */
+    public static function deductsQuota($category, $companyId = null, PDO $pdo = null)
     {
-        return in_array((string)$category, array(self::ANNUAL, self::HALF_DAY), true);
+        $deduct = in_array((string)$category, array(self::ANNUAL, self::HALF_DAY), true);
+        $map = self::categoryMap($companyId, $pdo);
+        $key = self::key($category);
+        if (isset($map[$key])) {
+            $deduct = $deduct || (int)$map[$key]['deducts_quota'] === 1;
+        }
+        return $deduct;
+    }
+
+    public static function isHalfDay($category, $companyId = null, PDO $pdo = null)
+    {
+        $map = self::categoryMap($companyId, $pdo);
+        $key = self::key($category);
+        if (isset($map[$key])) {
+            return (int)$map[$key]['is_half_day'] === 1 || $map[$key]['label'] === self::HALF_DAY;
+        }
+        return (string)$category === self::HALF_DAY;
     }
 }
