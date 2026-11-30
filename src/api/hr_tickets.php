@@ -79,41 +79,177 @@ function ticketNotifyUser(PDO $pdo, $companyId, $userId, $title, $message, $tick
     $stmt->execute(array($companyId, (int)$userId, $title, $message, (int)$ticketId));
 }
 
-function ticketSaveAttachment(array $file)
+function ticketMimeMap()
 {
-    $original = isset($file['name']) ? basename((string)$file['name']) : '';
-    if ($original === '' || !is_uploaded_file(isset($file['tmp_name']) ? $file['tmp_name'] : '')) {
+    return array(
+        'pdf' => 'application/pdf',
+        'doc' => 'application/msword',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls' => 'application/vnd.ms-excel',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'mp4' => 'video/mp4',
+        'mov' => 'video/quicktime',
+        'mkv' => 'video/x-matroska'
+    );
+}
+
+function ticketMimeForExtension($ext)
+{
+    $map = ticketMimeMap();
+    return isset($map[$ext]) ? $map[$ext] : 'application/octet-stream';
+}
+
+function ticketExtensionForMime($mime)
+{
+    $map = ticketMimeMap();
+    $ext = array_search((string)$mime, $map, true);
+    return $ext === false ? '' : (string)$ext;
+}
+
+function ticketStoreAttachmentBytes($original, $bytes, $mimeHint = '')
+{
+    $original = basename((string)$original);
+    $bytes = (string)$bytes;
+    if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('Lampiran tidak valid', 422);
     }
-    if ((int)($file['error'] ?? 0) !== UPLOAD_ERR_OK) {
-        throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
-    }
-    if ((int)($file['size'] ?? 0) > 10 * 1024 * 1024) {
+    if (strlen($bytes) > 10 * 1024 * 1024) {
         throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 10 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    $allowed = array('pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx');
-    if (!in_array($ext, $allowed, true)) {
+    if (!in_array($ext, array_keys(ticketMimeMap()), true)) {
         throw new InvalidArgumentException('Jenis lampiran tidak didukung', 422);
-    }
-    $mime = function_exists('mime_content_type') ? (string)mime_content_type($file['tmp_name']) : '';
-    if ($mime === '') {
-        $mime = 'application/octet-stream';
     }
     $dir = __DIR__ . '/../../uploads/tickets';
     if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
         throw new RuntimeException('Folder lampiran tidak tersedia', 500);
     }
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
+    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
+        $safeName = 'attachment.' . $ext;
+    }
     $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    if (!move_uploaded_file($file['tmp_name'], $dir . DIRECTORY_SEPARATOR . $storedName)) {
+    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
+    if (@file_put_contents($destination, $bytes) === false) {
         throw new RuntimeException('Gagal menyimpan lampiran', 500);
+    }
+    $mime = trim((string)$mimeHint);
+    if ($mime === '' || strpos($mime, '/') === false) {
+        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
+    }
+    if ($mime === '' || $mime === 'application/octet-stream') {
+        $mime = ticketMimeForExtension($ext);
     }
     return array(
         'name' => $original,
         'path' => 'uploads/tickets/' . $storedName,
         'mime' => $mime
     );
+}
+
+function ticketSaveAttachment(array $file)
+{
+    $original = isset($file['name']) ? basename((string)$file['name']) : '';
+    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+    if ($original === '' || $tmp === '' || !is_uploaded_file($tmp)) {
+        throw new InvalidArgumentException('Lampiran tidak valid', 422);
+    }
+    if ((int)($file['error'] ?? 0) !== UPLOAD_ERR_OK) {
+        throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
+    }
+    $bytes = @file_get_contents($tmp);
+    if ($bytes === false) {
+        throw new RuntimeException('Gagal membaca lampiran', 500);
+    }
+    return ticketStoreAttachmentBytes($original, $bytes, isset($file['type']) ? (string)$file['type'] : '');
+}
+
+function ticketDecodeDataUrl($value, &$mime)
+{
+    $raw = trim((string)$value);
+    $mime = '';
+    $payload = $raw;
+    if (strpos($raw, 'data:') === 0) {
+        $pos = strpos($raw, ';base64,');
+        if ($pos === false) {
+            return null;
+        }
+        $header = substr($raw, 5, $pos - 5);
+        if (strpos($header, '/') !== false) {
+            $mime = $header;
+        }
+        $payload = substr($raw, $pos + 8);
+    }
+    $payload = preg_replace('/\s+/', '', $payload);
+    if ($payload === '' || !preg_match('/^[A-Za-z0-9+\/=]+$/', $payload)) {
+        return null;
+    }
+    $bytes = base64_decode($payload, true);
+    return $bytes === false ? null : $bytes;
+}
+
+function ticketNormalizeUpload(array $file)
+{
+    if (isset($file['name']) && is_array($file['name'])) {
+        return array(
+            'name' => isset($file['name'][0]) ? $file['name'][0] : '',
+            'type' => isset($file['type'][0]) ? $file['type'][0] : '',
+            'tmp_name' => isset($file['tmp_name'][0]) ? $file['tmp_name'][0] : '',
+            'error' => isset($file['error'][0]) ? $file['error'][0] : UPLOAD_ERR_NO_FILE,
+            'size' => isset($file['size'][0]) ? $file['size'][0] : 0
+        );
+    }
+    return $file;
+}
+
+function ticketResolveAttachment(array $body)
+{
+    foreach (array('attachment', 'file') as $key) {
+        if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
+            continue;
+        }
+        $file = ticketNormalizeUpload($_FILES[$key]);
+        if ((int)($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        return ticketSaveAttachment($file);
+    }
+
+    foreach (array('attachment', 'file') as $key) {
+        if (!isset($body[$key]) || !is_string($body[$key]) || trim($body[$key]) === '') {
+            continue;
+        }
+        $name = isset($body[$key . '_name']) ? trim((string)$body[$key . '_name']) : '';
+        $mime = '';
+        $bytes = ticketDecodeDataUrl($body[$key], $mime);
+        if ($bytes === null) {
+            continue;
+        }
+        if ($name === '') {
+            $ext = ticketExtensionForMime($mime);
+            $name = $ext !== '' ? 'attachment.' . $ext : 'attachment.bin';
+        }
+        return ticketStoreAttachmentBytes($name, $bytes, $mime);
+    }
+
+    if (isset($body['attachment_data']) && is_string($body['attachment_data']) && trim($body['attachment_data']) !== '') {
+        $name = isset($body['attachment_name']) ? trim((string)$body['attachment_name']) : '';
+        $mime = isset($body['attachment_mime']) ? trim((string)$body['attachment_mime']) : '';
+        $bytes = ticketDecodeDataUrl($body['attachment_data'], $mime);
+        if ($bytes !== null) {
+            if ($name === '') {
+                $ext = ticketExtensionForMime($mime);
+                $name = $ext !== '' ? 'attachment.' . $ext : 'attachment.bin';
+            }
+            return ticketStoreAttachmentBytes($name, $bytes, $mime);
+        }
+    }
+
+    return null;
 }
 
 function ticketGenerateNumber(PDO $pdo)
@@ -153,7 +289,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 Json::error('Tiket tidak ditemukan', 404);
             }
             $ticket['attachment_url'] = ticketUrl($ticket['hr_attachment_path']);
-            $msgStmt = $pdo->prepare('SELECT * FROM hr_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC, id ASC');
+            $msgStmt = $pdo->prepare(
+                'SELECT id, ticket_id, sender_user_id, sender_name, sender_role, message,
+                        attachment_name, attachment_path, attachment_mime, created_at
+                 FROM hr_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC, id ASC'
+            );
             $msgStmt->execute(array($ticketId));
             $messages = $msgStmt->fetchAll(PDO::FETCH_ASSOC);
             foreach ($messages as &$msg) {
@@ -220,26 +360,58 @@ try {
         if ($requestType === '' || $reason === '') {
             Json::error('Jenis permintaan dan alasan wajib diisi', 422);
         }
+        $attachment = ticketResolveAttachment($body);
+        $pipeline = isset($body['pipeline_status']) ? strtolower(trim((string)$body['pipeline_status'])) : '';
+        $validPipeline = array('submitted', 'in_progress', 'attached', 'completed');
+        if ($pipeline !== '' && !in_array($pipeline, $validPipeline, true)) {
+            Json::error('Status pipeline tidak valid', 422);
+        }
+        if (!$isHr) {
+            $pipeline = '';
+        }
+        if ($pipeline === '' && $isHr && $attachment !== null) {
+            $pipeline = 'attached';
+        }
+        $initialPipeline = $pipeline !== '' ? $pipeline : 'submitted';
+
         $pdo->beginTransaction();
         $number = ticketGenerateNumber($pdo);
         $stmt = $pdo->prepare(
             'INSERT INTO hr_tickets
              (ticket_number, company_id, employee_id, user_id, request_type, reason, pipeline_status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, "submitted", NOW(), NOW())'
+             VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())'
         );
-        $stmt->execute(array($number, $companyId, $employeeId, $userId, mb_substr($requestType, 0, 80), $reason));
+        $stmt->execute(array($number, $companyId, $employeeId, $userId, mb_substr($requestType, 0, 80), $reason, $initialPipeline));
         $ticketId = (int)$pdo->lastInsertId();
         $msg = $pdo->prepare(
-            'INSERT INTO hr_ticket_messages (ticket_id, sender_user_id, sender_name, sender_role, message, created_at)
-             VALUES (?, ?, ?, ?, ?, NOW())'
+            'INSERT INTO hr_ticket_messages
+             (ticket_id, sender_user_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())'
         );
-        $msg->execute(array($ticketId, $userId, $actorName, $actorRole, $reason));
+        $msg->execute(array(
+            $ticketId, $userId, $actorName, $actorRole, $reason,
+            $attachment ? $attachment['name'] : null,
+            $attachment ? $attachment['path'] : null,
+            $attachment ? $attachment['mime'] : null
+        ));
+        if ($isHr && $attachment !== null) {
+            $update = $pdo->prepare(
+                'UPDATE hr_tickets
+                 SET hr_attachment_name = ?, hr_attachment_path = ?, hr_attachment_mime = ?, updated_at = NOW()
+                 WHERE id = ?'
+            );
+            $update->execute(array($attachment['name'], $attachment['path'], $attachment['mime'], $ticketId));
+        }
         ticketNotifyHr($pdo, $companyId, 'Tiket HR Baru', $actorName . ' membuka tiket ' . $number . ': ' . $requestType, $ticketId);
         $pdo->commit();
         Json::ok('Tiket berhasil dibuat', array('data' => array(
             'ticket_id' => $ticketId,
             'ticket_number' => $number,
-            'pipeline_status' => 'submitted'
+            'pipeline_status' => $initialPipeline,
+            'attachment_name' => $attachment ? $attachment['name'] : null,
+            'attachment_path' => $attachment ? $attachment['path'] : null,
+            'attachment_url' => $attachment ? ticketUrl($attachment['path']) : null,
+            'attachment_mime' => $attachment ? $attachment['mime'] : null
         )));
     }
 
@@ -268,11 +440,10 @@ try {
         }
 
         $message = isset($body['message']) ? trim((string)$body['message']) : '';
-        $hasFile = !empty($_FILES['attachment']) && (int)($_FILES['attachment']['error'] ?? 0) !== UPLOAD_ERR_NO_FILE;
-        if ($message === '' && !$hasFile) {
+        $attachment = ticketResolveAttachment($body);
+        if ($message === '' && $attachment === null) {
             Json::error('Pesan atau lampiran wajib diisi', 422);
         }
-        $attachment = $hasFile ? ticketSaveAttachment($_FILES['attachment']) : null;
 
         $pipeline = isset($body['pipeline_status']) ? strtolower(trim((string)$body['pipeline_status'])) : '';
         $validPipeline = array('submitted', 'in_progress', 'attached', 'completed');
