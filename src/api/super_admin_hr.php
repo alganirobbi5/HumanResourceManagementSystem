@@ -26,23 +26,150 @@ $master = new CompanyMasterService($pdo);
 
 try {
     if ($method === 'GET') {
-        $rows = $pdo->query(
-            'SELECT u.id, u.username, u.role, u.company_id, u.is_active, u.Password,
-                    c.company_code,
-                    COALESCE(NULLIF(cp.nama_perusahaan, ""), c.company_name) AS company_name,
-                    e.first_name, e.last_name, e.email
-             FROM users u
-             LEFT JOIN companies c ON c.id = u.company_id
-             LEFT JOIN company_profile cp ON cp.company_id = u.company_id
-             LEFT JOIN employees e ON e.id = u.employee_id
-             WHERE u.role = "hr"
-             ORDER BY u.id DESC'
-        )->fetchAll(PDO::FETCH_ASSOC);
+        $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+        $sql = 'SELECT u.id, u.username, u.role, u.company_id, u.is_active,
+                       c.company_code,
+                       COALESCE(NULLIF(cp.nama_perusahaan, ""), c.company_name) AS company_name,
+                       e.id AS employee_id, e.first_name, e.last_name, e.user_name,
+                       e.email, e.mobile_no
+                FROM users u
+                LEFT JOIN companies c ON c.id = u.company_id
+                LEFT JOIN company_profile cp ON cp.company_id = u.company_id
+                LEFT JOIN employees e ON e.id = u.employee_id
+                WHERE u.role = "hr"';
+        $params = array();
+        if ($id > 0) {
+            $sql .= ' AND u.id = ?';
+            $params[] = $id;
+        }
+        $sql .= ' ORDER BY u.id DESC';
+        if ($id > 0) {
+            $sql .= ' LIMIT 1';
+        }
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($id > 0) {
+            if (!$rows) {
+                Json::error('Akun HR/Admin tidak ditemukan', 404);
+            }
+            Json::ok('OK', array('data' => $rows[0]));
+        }
         Json::ok('OK', array('data' => $rows));
     }
 
     if ($method === 'POST') {
         $data = Json::readRequest();
+        $action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
+
+        if ($action === 'update') {
+            $id = isset($data['id']) ? (int)$data['id'] : 0;
+            if ($id <= 0) {
+                Json::error('id wajib diisi', 422);
+            }
+            $stmt = $pdo->prepare(
+                'SELECT u.id, u.username, u.company_id, u.is_active, u.employee_id, u.admin_id
+                 FROM users u WHERE u.id = ? AND u.role = "hr" LIMIT 1'
+            );
+            $stmt->execute(array($id));
+            $target = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$target) {
+                Json::error('Akun HR/Admin tidak ditemukan', 404);
+            }
+
+            $username = isset($data['username']) ? trim((string)$data['username']) : (string)$target['username'];
+            if ($username === '') {
+                Json::error('Username tidak boleh kosong', 422);
+            }
+            $check = $pdo->prepare('SELECT id FROM users WHERE username = ? AND id <> ? LIMIT 1');
+            $check->execute(array($username, $id));
+            if ($check->fetch()) {
+                Json::error('Username sudah digunakan', 409);
+            }
+            $email = isset($data['email']) ? trim((string)$data['email']) : null;
+            if ($email !== null && $email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                Json::error('Format email tidak valid', 422);
+            }
+            $password = isset($data['password']) ? (string)$data['password'] : '';
+            $firstName = isset($data['first_name']) ? trim((string)$data['first_name']) : null;
+            $lastName = isset($data['last_name']) ? trim((string)$data['last_name']) : null;
+            $isActive = isset($data['is_active']) ? (int)((bool)$data['is_active']) : null;
+
+            $hasPasswordColumn = (bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'Password'")->fetch();
+            $hasEmailColumn = (bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'email'")->fetch();
+
+            $pdo->beginTransaction();
+            try {
+                $userSets = array('username = ?');
+                $userParams = array($username);
+                if ($isActive !== null) {
+                    $userSets[] = 'is_active = ?';
+                    $userParams[] = $isActive;
+                }
+                if ($hasEmailColumn && $email !== null) {
+                    $userSets[] = 'email = ?';
+                    $userParams[] = $email === '' ? null : $email;
+                }
+                if ($password !== '') {
+                    $userSets[] = 'password_hash = ?';
+                    $userParams[] = password_hash($password, PASSWORD_BCRYPT);
+                    if ($hasPasswordColumn) {
+                        $userSets[] = '`Password` = ?';
+                        $userParams[] = $password;
+                    }
+                }
+                $userParams[] = $id;
+                $pdo->prepare('UPDATE users SET ' . implode(', ', $userSets) . ' WHERE id = ?')
+                    ->execute($userParams);
+
+                if (!empty($target['employee_id'])) {
+                    $employeeSets = array();
+                    $employeeParams = array();
+                    if ($firstName !== null) {
+                        $employeeSets[] = 'first_name = ?';
+                        $employeeParams[] = $firstName;
+                    }
+                    if ($lastName !== null) {
+                        $employeeSets[] = 'last_name = ?';
+                        $employeeParams[] = $lastName;
+                    }
+                    $employeeSets[] = 'user_name = ?';
+                    $employeeParams[] = $username;
+                    if ($email !== null) {
+                        $employeeSets[] = 'email = ?';
+                        $employeeParams[] = $email;
+                    }
+                    if ($password !== '') {
+                        $employeeSets[] = 'password = ?';
+                        $employeeParams[] = $password;
+                    }
+                    $employeeParams[] = (int)$target['employee_id'];
+                    $pdo->prepare('UPDATE employees SET ' . implode(', ', $employeeSets) . ' WHERE id = ?')
+                        ->execute($employeeParams);
+                }
+
+                if (!empty($target['admin_id'])) {
+                    $adminSets = array('name = ?');
+                    $adminParams = array($username);
+                    if ($password !== '') {
+                        $adminSets[] = 'password = ?';
+                        $adminParams[] = $password;
+                    }
+                    $adminParams[] = (int)$target['admin_id'];
+                    $pdo->prepare('UPDATE admins SET ' . implode(', ', $adminSets) . ' WHERE id = ?')
+                        ->execute($adminParams);
+                }
+                $pdo->commit();
+            } catch (Exception $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+
+            Json::ok('Akun HR/Admin berhasil diperbarui', array('data' => array('id' => $id)));
+        }
+
         $companyId = isset($data['company_id']) ? (int)$data['company_id'] : 0;
         $firstName = isset($data['first_name']) ? trim((string)$data['first_name']) : '';
         $lastName = isset($data['last_name']) ? trim((string)$data['last_name']) : '';
