@@ -75,7 +75,7 @@ try {
 
     $newHash = null;
     if ($password !== null) {
-        $passwordColumns = 'password_hash';
+        $passwordColumns = 'password_hash, employee_id, admin_id';
         if ((bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'Password'")->fetch()) {
             $passwordColumns .= ', `Password`';
         }
@@ -83,9 +83,43 @@ try {
         $stmt->execute(array((int)$user['id']));
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         $hash = $row ? (string)$row['password_hash'] : '';
-        $legacyPassword = $row && isset($row['Password']) ? (string)$row['Password'] : '';
-        $passwordOk = ($legacyPassword !== '' && hash_equals($legacyPassword, $currentPassword))
-            || password_verify($currentPassword, $hash);
+
+        $storedPasswords = array();
+        if ($row && isset($row['Password'])) {
+            $storedPasswords[] = (string)$row['Password'];
+        }
+        if ($row && !empty($row['employee_id'])) {
+            try {
+                $employeeStmt = $pdo->prepare('SELECT password FROM employees WHERE id = ? LIMIT 1');
+                $employeeStmt->execute(array((int)$row['employee_id']));
+                $storedPasswords[] = (string)$employeeStmt->fetchColumn();
+            } catch (PDOException $e) {
+            }
+        }
+        if ($row && !empty($row['admin_id'])) {
+            try {
+                $adminStmt = $pdo->prepare('SELECT password FROM admins WHERE id = ? LIMIT 1');
+                $adminStmt->execute(array((int)$row['admin_id']));
+                $storedPasswords[] = (string)$adminStmt->fetchColumn();
+            } catch (PDOException $e) {
+            }
+        }
+
+        $passwordOk = false;
+        foreach ($storedPasswords as $storedPassword) {
+            if ($storedPassword === '') {
+                continue;
+            }
+            $passwordOk = preg_match('/^\$2[aby]\$/', $storedPassword) === 1
+                ? password_verify($currentPassword, $storedPassword)
+                : hash_equals($storedPassword, $currentPassword);
+            if ($passwordOk) {
+                break;
+            }
+        }
+        if (!$passwordOk && $hash !== '') {
+            $passwordOk = password_verify($currentPassword, $hash);
+        }
         if (!$passwordOk) {
             Json::error('Password saat ini tidak sesuai', 422);
         }
@@ -112,6 +146,22 @@ try {
         if ($updates) {
             $params[] = (int)$user['id'];
             $pdo->prepare('UPDATE users SET ' . implode(', ', $updates) . ' WHERE id = ?')->execute($params);
+        }
+        if ($newHash !== null && $user['employee_id']) {
+            $employeePasswordColumn = $pdo->query("SHOW COLUMNS FROM employees LIKE 'password'")->fetch()
+                ? 'password'
+                : null;
+            if ($employeePasswordColumn !== null) {
+                $pdo->prepare('UPDATE employees SET `password` = ? WHERE id = ?')
+                    ->execute(array($password, (int)$user['employee_id']));
+            }
+        }
+        if ($newHash !== null && !empty($user['admin_id'])) {
+            $adminTable = $pdo->query("SHOW TABLES LIKE 'admins'");
+            if ($adminTable && $adminTable->fetch()) {
+                $pdo->prepare('UPDATE admins SET `password` = ? WHERE id = ?')
+                    ->execute(array($password, (int)$user['admin_id']));
+            }
         }
         if ($username !== null && $user['employee_id']) {
             $pdo->prepare('UPDATE employees SET user_name = ? WHERE id = ?')
