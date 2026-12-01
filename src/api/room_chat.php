@@ -25,6 +25,73 @@ if ($senderName === '') {
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
+function chatEnsureColumn(PDO $pdo, $table, $column, $definition)
+{
+    try {
+        $stmt = $pdo->prepare('SHOW COLUMNS FROM `' . $table . '` LIKE ?');
+        $stmt->execute(array($column));
+        if ($stmt->fetch() !== false) {
+            return;
+        }
+        $pdo->exec('ALTER TABLE `' . $table . '` ADD COLUMN `' . $column . '` ' . $definition);
+    } catch (PDOException $e) {
+    }
+}
+
+function chatEnsureSchema(PDO $pdo)
+{
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS chat_rooms (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            company_id INT NOT NULL DEFAULT 0,
+            room_type VARCHAR(30) NOT NULL DEFAULT "company_general",
+            room_name VARCHAR(120) NULL,
+            user_one_id INT NULL,
+            user_two_id INT NULL,
+            created_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            KEY idx_chat_rooms_company (company_id),
+            KEY idx_chat_rooms_users (user_one_id, user_two_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS chat_messages (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            room_id INT NOT NULL,
+            company_id INT NOT NULL DEFAULT 0,
+            sender_user_id INT NULL,
+            sender_name VARCHAR(120) NULL,
+            sender_role VARCHAR(30) NULL,
+            message TEXT NULL,
+            attachment_name VARCHAR(255) NULL,
+            attachment_path VARCHAR(255) NULL,
+            attachment_mime VARCHAR(100) NULL,
+            created_at DATETIME NULL,
+            KEY idx_chat_messages_room (room_id),
+            KEY idx_chat_messages_company (company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+    chatEnsureColumn($pdo, 'chat_rooms', 'company_id', 'INT NOT NULL DEFAULT 0');
+    chatEnsureColumn($pdo, 'chat_rooms', 'room_type', 'VARCHAR(30) NOT NULL DEFAULT "company_general"');
+    chatEnsureColumn($pdo, 'chat_rooms', 'room_name', 'VARCHAR(120) NULL');
+    chatEnsureColumn($pdo, 'chat_rooms', 'user_one_id', 'INT NULL');
+    chatEnsureColumn($pdo, 'chat_rooms', 'user_two_id', 'INT NULL');
+    chatEnsureColumn($pdo, 'chat_rooms', 'created_at', 'DATETIME NULL');
+    chatEnsureColumn($pdo, 'chat_rooms', 'updated_at', 'DATETIME NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'room_id', 'INT NOT NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'company_id', 'INT NOT NULL DEFAULT 0');
+    chatEnsureColumn($pdo, 'chat_messages', 'sender_user_id', 'INT NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'sender_name', 'VARCHAR(120) NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'sender_role', 'VARCHAR(30) NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'message', 'TEXT NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'attachment_name', 'VARCHAR(255) NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'attachment_path', 'VARCHAR(255) NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'attachment_mime', 'VARCHAR(100) NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'created_at', 'DATETIME NULL');
+}
+
 function chatRoomFields()
 {
     return 'r.id, r.company_id, r.room_type, r.room_name, r.user_one_id, r.user_two_id,
@@ -250,6 +317,8 @@ function chatResolveAttachment(array $body)
 
     return null;
 }
+
+chatEnsureSchema($pdo);
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;

@@ -24,6 +24,91 @@ $employeeId = (int)($user['employee_id'] ?? 0);
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
+function ticketEnsureColumn(PDO $pdo, $table, $column, $definition)
+{
+    try {
+        $stmt = $pdo->prepare('SHOW COLUMNS FROM `' . $table . '` LIKE ?');
+        $stmt->execute(array($column));
+        if ($stmt->fetch() !== false) {
+            return;
+        }
+        $pdo->exec('ALTER TABLE `' . $table . '` ADD COLUMN `' . $column . '` ' . $definition);
+    } catch (PDOException $e) {
+    }
+}
+
+function ticketEnsureSchema(PDO $pdo)
+{
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS hr_tickets (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            ticket_number VARCHAR(40) NOT NULL,
+            company_id INT NULL,
+            employee_id INT NULL,
+            user_id INT NULL,
+            request_type VARCHAR(80) NOT NULL,
+            reason TEXT NOT NULL,
+            pipeline_status VARCHAR(30) NOT NULL DEFAULT "submitted",
+            letter_number VARCHAR(80) NULL,
+            effective_date DATE NULL,
+            target_employee_id INT NULL,
+            handled_by_user_id INT NULL,
+            handled_by_name VARCHAR(120) NULL,
+            hr_attachment_name VARCHAR(255) NULL,
+            hr_attachment_path VARCHAR(255) NULL,
+            hr_attachment_mime VARCHAR(100) NULL,
+            created_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            KEY idx_hr_tickets_company (company_id),
+            KEY idx_hr_tickets_employee (employee_id),
+            KEY idx_hr_tickets_user (user_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS hr_ticket_messages (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            ticket_id INT NOT NULL,
+            sender_user_id INT NULL,
+            sender_name VARCHAR(120) NULL,
+            sender_role VARCHAR(30) NULL,
+            message TEXT NULL,
+            attachment_name VARCHAR(255) NULL,
+            attachment_path VARCHAR(255) NULL,
+            attachment_mime VARCHAR(100) NULL,
+            created_at DATETIME NULL,
+            KEY idx_hr_ticket_messages_ticket (ticket_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+    ticketEnsureColumn($pdo, 'hr_tickets', 'ticket_number', 'VARCHAR(40) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'company_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'employee_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'user_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'request_type', 'VARCHAR(80) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'reason', 'TEXT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'pipeline_status', 'VARCHAR(30) NULL DEFAULT "submitted"');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'letter_number', 'VARCHAR(80) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'effective_date', 'DATE NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'target_employee_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'handled_by_user_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'handled_by_name', 'VARCHAR(120) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'hr_attachment_name', 'VARCHAR(255) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'hr_attachment_path', 'VARCHAR(255) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'hr_attachment_mime', 'VARCHAR(100) NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'created_at', 'DATETIME NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'updated_at', 'DATETIME NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'ticket_id', 'INT NOT NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'sender_user_id', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'sender_name', 'VARCHAR(120) NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'sender_role', 'VARCHAR(30) NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'message', 'TEXT NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'attachment_name', 'VARCHAR(255) NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'attachment_path', 'VARCHAR(255) NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'attachment_mime', 'VARCHAR(100) NULL');
+    ticketEnsureColumn($pdo, 'hr_ticket_messages', 'created_at', 'DATETIME NULL');
+}
+
 function ticketActorName(array $user)
 {
     $name = trim((string)(isset($user['display_name']) ? $user['display_name'] : ''));
@@ -51,20 +136,23 @@ function ticketSelect($withMessages = false)
 
 function ticketNotifyHr(PDO $pdo, $companyId, $title, $message, $ticketId)
 {
-    $sql = 'SELECT id FROM users WHERE role = "hr" AND is_active = 1';
-    $params = array();
-    if ($companyId !== null) {
-        $sql .= ' AND company_id = ?';
-        $params[] = (int)$companyId;
-    }
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $st = $pdo->prepare(
-            'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
-             VALUES (?, ?, ?, ?, "hr_ticket", "hr_ticket", ?)'
-        );
-        $st->execute(array($companyId, (int)$row['id'], $title, $message, (int)$ticketId));
+    try {
+        $sql = 'SELECT id FROM users WHERE role = "hr" AND is_active = 1';
+        $params = array();
+        if ($companyId !== null) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $st = $pdo->prepare(
+                'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
+                 VALUES (?, ?, ?, ?, "hr_ticket", "hr_ticket", ?)'
+            );
+            $st->execute(array($companyId, (int)$row['id'], $title, $message, (int)$ticketId));
+        }
+    } catch (Exception $e) {
     }
 }
 
@@ -73,11 +161,14 @@ function ticketNotifyUser(PDO $pdo, $companyId, $userId, $title, $message, $tick
     if (!$userId) {
         return;
     }
-    $stmt = $pdo->prepare(
-        'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
-         VALUES (?, ?, ?, ?, "hr_ticket", "hr_ticket", ?)'
-    );
-    $stmt->execute(array($companyId, (int)$userId, $title, $message, (int)$ticketId));
+    try {
+        $stmt = $pdo->prepare(
+            'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
+             VALUES (?, ?, ?, ?, "hr_ticket", "hr_ticket", ?)'
+        );
+        $stmt->execute(array($companyId, (int)$userId, $title, $message, (int)$ticketId));
+    } catch (Exception $e) {
+    }
 }
 
 function ticketMimeMap()
@@ -265,6 +356,8 @@ function ticketGenerateNumber(PDO $pdo)
     $next = (int)$stmt->fetchColumn() + 1;
     return $prefix . sprintf('%03d', $next);
 }
+
+ticketEnsureSchema($pdo);
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $ticketId = isset($_GET['ticket_id']) ? (int)$_GET['ticket_id']

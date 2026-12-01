@@ -14,13 +14,13 @@ class Json
 
     public static function ok($message = 'OK', array $extra = array())
     {
-        $payload = array_merge(array('success' => true, 'message' => $message), $extra);
+        $payload = array_merge(array('success' => true, 'status' => 'ok', 'message' => $message), $extra);
         self::out($payload);
     }
 
     public static function error($message, $status = 400, array $extra = array())
     {
-        $payload = array_merge(array('success' => false, 'message' => $message), $extra);
+        $payload = array_merge(array('success' => false, 'status' => 'error', 'message' => $message), $extra);
         self::out($payload, $status);
     }
 

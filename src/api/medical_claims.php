@@ -295,11 +295,9 @@ function claimSelect()
 {
     return 'SELECT mc.*, e.first_name, e.last_name, e.user_name AS employee_username,
                    CONCAT_WS(" ", e.first_name, e.last_name) AS employee_name,
-                   d.name AS division_name, dep.name AS department_name
+                   NULL AS division_name, NULL AS department_name
             FROM medical_claims mc
-            LEFT JOIN employees e ON e.id = mc.employee_id
-            LEFT JOIN divisions d ON d.id = e.division_id
-            LEFT JOIN departments dep ON dep.id = e.department_id';
+            LEFT JOIN employees e ON e.id = mc.employee_id';
 }
 
 function claimPrepareRow(array $row, $total)
@@ -361,12 +359,15 @@ function claimNotifyUsers(PDO $pdo, $companyKeyValue, array $userIds, $title, $m
             continue;
         }
         $seen[$uid] = true;
-        $stmt = $pdo->prepare(
-            'INSERT INTO notifications
-             (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
-             VALUES (?, ?, ?, ?, "medical_claim", "medical_claim", ?)'
-        );
-        $stmt->execute(array((int)$companyKeyValue, $uid, $title, $message, (int)$claimId));
+        try {
+            $stmt = $pdo->prepare(
+                'INSERT INTO notifications
+                 (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
+                 VALUES (?, ?, ?, ?, "medical_claim", "medical_claim", ?)'
+            );
+            $stmt->execute(array((int)$companyKeyValue, $uid, $title, $message, (int)$claimId));
+        } catch (Exception $e) {
+        }
     }
 }
 
