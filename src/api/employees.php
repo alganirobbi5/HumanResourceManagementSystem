@@ -15,6 +15,7 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/CompanyMasterService.php';
 require_once __DIR__ . '/../service/EmployeeAccountService.php';
+require_once __DIR__ . '/../service/EffectivePositionService.php';
 
 $user = Auth::requireApi();
 $method = $_SERVER['REQUEST_METHOD'];
@@ -50,9 +51,8 @@ function employeesExtraMap($row)
     return $extra;
 }
 
-function employeesEffectivePosition(array $row, $isLeader)
+function employeesEffectivePosition(array $row, $isLeader, $role = '')
 {
-    $position = isset($row['position_name']) ? trim((string)$row['position_name']) : '';
     $designation = '';
     if (isset($row['designation_title']) && trim((string)$row['designation_title']) !== '') {
         $designation = trim((string)$row['designation_title']);
@@ -60,26 +60,14 @@ function employeesEffectivePosition(array $row, $isLeader)
         $designation = trim((string)$row['designation_name']);
     }
 
-    $positionLower = strtolower($position);
-    $designationLower = strtolower($designation);
+    $effective = EffectivePositionService::resolve(
+        isset($row['position_name']) ? $row['position_name'] : '',
+        $designation,
+        $isLeader,
+        $role
+    );
 
-    if ($isLeader) {
-        if ($position === '' || $positionLower === 'employee') {
-            $position = 'Leader';
-        }
-        if ($designation === '' || $designationLower === 'employee') {
-            $designation = 'Leader';
-        }
-    } else {
-        if ($position === '') {
-            $position = 'Employee';
-        }
-        if ($designation === '') {
-            $designation = 'Employee';
-        }
-    }
-
-    return array($position, $designation);
+    return array($effective['position_name'], $effective['designation_title'], $effective['effective_position']);
 }
 
 function employeesMapRow($row)
@@ -93,7 +81,7 @@ function employeesMapRow($row)
     } else {
         $role = 'employee';
     }
-    list($effectivePosition, $effectiveDesignation) = employeesEffectivePosition($row, $isLeader);
+    list($effectivePosition, $effectiveDesignation, $effectiveJabatan) = employeesEffectivePosition($row, $isLeader, $role);
     $mapped = array(
         'user_id' => $row['user_id'] !== null ? (int)$row['user_id'] : null,
         'employee_id' => (int)$row['employee_id'],
@@ -117,11 +105,15 @@ function employeesMapRow($row)
         'designation_name' => $effectiveDesignation,
         'designation_title' => $effectiveDesignation,
         'position_name' => $effectivePosition,
+        'jabatan' => $effectiveJabatan,
+        'effective_position' => $effectiveJabatan,
         'is_active' => (int)$row['is_active']
     );
     $extra = employeesExtraMap($row);
     $extra['position_name'] = $effectivePosition;
     $extra['designation_title'] = $effectiveDesignation;
+    $extra['jabatan'] = $effectiveJabatan;
+    $extra['effective_position'] = $effectiveJabatan;
     return array_merge($mapped, $extra);
 }
 

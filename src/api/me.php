@@ -3,28 +3,21 @@
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
+require_once __DIR__ . '/../service/EffectivePositionService.php';
 
 $user = Auth::requireApi();
 $isLeader = (new LeaveLeaderService())->isLeader((int)$user['id'], Auth::companyId());
-$positionName = isset($user['position_name']) ? trim((string)$user['position_name']) : '';
 $designationTitle = isset($user['designation_title']) && trim((string)$user['designation_title']) !== ''
     ? trim((string)$user['designation_title'])
     : (isset($user['designation_name']) ? trim((string)$user['designation_name']) : '');
-if ($isLeader) {
-    if ($positionName === '' || strtolower($positionName) === 'employee') {
-        $positionName = 'Leader';
-    }
-    if ($designationTitle === '' || strtolower($designationTitle) === 'employee') {
-        $designationTitle = 'Leader';
-    }
-} else {
-    if ($positionName === '') {
-        $positionName = 'Employee';
-    }
-    if ($designationTitle === '') {
-        $designationTitle = 'Employee';
-    }
-}
+$effective = EffectivePositionService::resolve(
+    isset($user['position_name']) ? $user['position_name'] : '',
+    $designationTitle,
+    $isLeader,
+    Auth::role()
+);
+$positionName = $effective['position_name'];
+$designationTitle = $effective['designation_title'];
 
 Json::ok('OK', array(
     'data' => array(
@@ -48,7 +41,8 @@ Json::ok('OK', array(
             'position' => $designationTitle,
             'position_name' => $positionName,
             'designation_title' => $designationTitle,
-            'jabatan' => $positionName !== '' ? $positionName : $designationTitle,
+            'jabatan' => $effective['jabatan'],
+            'effective_position' => $effective['effective_position'],
             'phone' => isset($user['phone']) ? (string)$user['phone'] : '',
         ) : null,
     )

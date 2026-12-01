@@ -1,6 +1,8 @@
 <?php
 
 require_once __DIR__ . '/../common/DBConnection.php';
+require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 class AttendanceReportService
 {
@@ -245,6 +247,176 @@ class AttendanceReportService
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
                 'selfie_out_url' => !empty($row['selfie_pulang'])
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
+            );
+        }
+        return $result;
+    }
+
+    private function officeLocations($companyId)
+    {
+        if (!$this->hasTable('office_locations')) {
+            return array();
+        }
+        if ($companyId !== null) {
+            $stmt = $this->pdo->prepare('SELECT nama_lokasi, latitude, longitude FROM office_locations WHERE company_id = ?');
+            $stmt->execute(array((int)$companyId));
+        } else {
+            $stmt = $this->pdo->query('SELECT nama_lokasi, latitude, longitude FROM office_locations');
+        }
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    private function resolveHistoryLocationName(array $row, array $locations)
+    {
+        if (!empty($row['stored_location_name'])) {
+            return (string)$row['stored_location_name'];
+        }
+        $lat = isset($row['latitude']) ? (float)$row['latitude'] : 0.0;
+        $lng = isset($row['longitude']) ? (float)$row['longitude'] : 0.0;
+        if (abs($lat) < 0.0000001 && abs($lng) < 0.0000001) {
+            return null;
+        }
+        $nearest = null;
+        $minDistance = null;
+        foreach ($locations as $location) {
+            $distance = AttendanceLocationService::distanceMeters(
+                $lat,
+                $lng,
+                (float)$location['latitude'],
+                (float)$location['longitude']
+            );
+            if ($minDistance === null || $distance < $minDistance) {
+                $minDistance = $distance;
+                $nearest = $location;
+            }
+        }
+        return $nearest && !empty($nearest['nama_lokasi']) ? (string)$nearest['nama_lokasi'] : null;
+    }
+
+    private function normalizeHistoryStatus(array $row, $jamMasukKerja)
+    {
+        $raw = strtolower(trim((string)(isset($row['raw_status']) ? $row['raw_status'] : '')));
+        if ($raw === 'alpa') {
+            return 'alpha';
+        }
+        if (in_array($raw, array('hadir', 'terlambat', 'izin', 'cuti', 'alpha'), true)) {
+            return $raw;
+        }
+        $clockIn = trim((string)$row['clock_in']);
+        if ($clockIn === '' || $clockIn === '00:00:00') {
+            return 'alpha';
+        }
+        if ($jamMasukKerja !== null && substr($clockIn, 0, 5) > $jamMasukKerja) {
+            return 'terlambat';
+        }
+        return 'hadir';
+    }
+
+    public function history(array $filters = array())
+    {
+        $companyId = isset($filters['company_id']) && $filters['company_id'] !== null
+            ? (int)$filters['company_id'] : null;
+        $start = isset($filters['start_date']) ? trim((string)$filters['start_date']) : '';
+        $end = isset($filters['end_date']) ? trim((string)$filters['end_date']) : '';
+
+        if ($start === '' && $end === '') {
+            $end = Config::companyToday();
+            $start = Config::companyNow()->modify('-29 days')->format('Y-m-d');
+        } elseif ($start === '') {
+            $parsedEnd = DateTime::createFromFormat('!Y-m-d', $end);
+            $start = $parsedEnd
+                ? $parsedEnd->modify('-29 days')->format('Y-m-d')
+                : Config::companyNow()->modify('-29 days')->format('Y-m-d');
+        } elseif ($end === '') {
+            $end = Config::companyToday();
+        }
+
+        $workColumn = $this->pickColumn('attendances', array('work_duration', 'total_work', 'working_hours'));
+        $locationColumn = $this->pickColumn('attendances', array('location_name', 'nama_lokasi', 'location'));
+
+        $columns = array(
+            'a.id', 'a.employee_id', 'a.date', 'a.clock_in', 'a.clock_out',
+            'a.latitude', 'a.longitude', 'a.status AS raw_status'
+        );
+        $columns[] = $workColumn !== null ? 'a.' . $workColumn . ' AS work_duration' : 'NULL AS work_duration';
+        $columns[] = $locationColumn !== null
+            ? 'a.' . $locationColumn . ' AS stored_location_name'
+            : 'NULL AS stored_location_name';
+        $columns[] = 'TRIM(CONCAT_WS(" ", e.first_name, e.last_name)) AS employee_name';
+        $columns[] = 'u.username AS user_username';
+        $columns[] = 'e.user_name AS employee_username';
+        $columns[] = $this->hasColumn('employees', 'nik') ? 'e.nik AS nik' : 'NULL AS nik';
+        $columns[] = $this->hasTable('divisions') ? 'dv.name AS division_name' : 'NULL AS division_name';
+
+        $sql = 'SELECT ' . implode(', ', $columns) . '
+                FROM attendances a
+                LEFT JOIN employees e ON e.id = a.employee_id
+                LEFT JOIN users u ON u.employee_id = e.id';
+        if ($this->hasTable('divisions')) {
+            $sql .= ' LEFT JOIN divisions dv ON dv.id = e.division_id';
+        }
+        $where = array();
+        $params = array();
+        if ($this->hasColumn('attendances', 'deleted_at')) {
+            $where[] = 'a.deleted_at IS NULL';
+        }
+        if ($companyId !== null && $this->hasColumn('attendances', 'company_id')) {
+            $where[] = 'a.company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        if ($start !== '') {
+            $where[] = 'a.date >= ?';
+            $params[] = $start;
+        }
+        if ($end !== '') {
+            $where[] = 'a.date <= ?';
+            $params[] = $end;
+        }
+        $employeeId = isset($filters['employee_id']) ? (int)$filters['employee_id'] : 0;
+        if ($employeeId > 0) {
+            $where[] = 'a.employee_id = ?';
+            $params[] = $employeeId;
+        }
+        if ($where) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $sql .= ' ORDER BY a.date DESC, a.clock_in DESC, a.id DESC';
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $jamMasukKerja = $this->jamMasukKerja($companyId);
+        $locations = $this->officeLocations($companyId);
+        $statusFilter = isset($filters['status']) ? strtolower(trim((string)$filters['status'])) : '';
+        $allowedStatus = array('hadir', 'terlambat', 'izin', 'cuti', 'alpha');
+
+        $result = array();
+        foreach ($rows as $row) {
+            $status = $this->normalizeHistoryStatus($row, $jamMasukKerja);
+            if (in_array($statusFilter, $allowedStatus, true) && $status !== $statusFilter) {
+                continue;
+            }
+            $name = trim((string)$row['employee_name']);
+            if ($name === '') {
+                $name = (string)($row['user_username'] ?: $row['employee_username'] ?: '-');
+            }
+            $nik = (string)$row['nik'];
+            if ($nik === '') {
+                $nik = (string)$row['employee_username'];
+            }
+            $result[] = array(
+                'id' => (int)$row['id'],
+                'employee_id' => $row['employee_id'] !== null ? (int)$row['employee_id'] : null,
+                'employee_name' => $name,
+                'nik' => $nik,
+                'division_name' => (string)$row['division_name'],
+                'date' => (string)$row['date'],
+                'clock_in' => (string)$row['clock_in'],
+                'clock_out' => (string)$row['clock_out'],
+                'work_duration' => $row['work_duration'] !== null ? (float)$row['work_duration'] : null,
+                'status' => $status,
+                'location_name' => $this->resolveHistoryLocationName($row, $locations)
             );
         }
         return $result;

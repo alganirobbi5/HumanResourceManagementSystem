@@ -46,6 +46,25 @@ class LeaveQuotaLogService
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     }
 
+    public function ensureActionType()
+    {
+        $this->ensureTable();
+        try {
+            $stmt = $this->pdo->query("SHOW COLUMNS FROM leave_quota_logs LIKE 'action_type'");
+            $column = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : false;
+            if ($column && isset($column['Type']) && strpos(strtolower((string)$column['Type']), 'deduct') === false) {
+                $this->pdo->exec('ALTER TABLE leave_quota_logs MODIFY action_type ENUM("add", "deduct", "reduce") NOT NULL');
+            }
+        } catch (PDOException $e) {
+        }
+    }
+
+    private function normalizeActionType($actionType)
+    {
+        $actionType = strtolower(trim((string)$actionType));
+        return in_array($actionType, array('deduct', 'reduce'), true) ? 'deduct' : 'add';
+    }
+
     /**
      * Sisa kuota saat ini. Sumber dibekukan oleh pemanggil agar nilai
      * sebelum/sesudah diambil dari tabel yang sama.
@@ -96,8 +115,8 @@ class LeaveQuotaLogService
 
     public function record($companyId, $employeeId, $actionType, $days, array $before, array $after, $reason, $createdByName)
     {
-        $this->ensureTable();
-        $actionType = $actionType === 'reduce' ? 'reduce' : 'add';
+        $this->ensureActionType();
+        $actionType = $this->normalizeActionType($actionType);
         $stmt = $this->pdo->prepare(
             'INSERT INTO leave_quota_logs
                 (company_id, employee_id, action_type, days, quota_before, quota_after, reason, created_by_name)
@@ -117,13 +136,22 @@ class LeaveQuotaLogService
 
     public function logs($isHr, $companyId, $employeeIdFilter = null, $limit = null)
     {
-        $this->ensureTable();
-        $sql = 'SELECT l.id, l.company_id, l.employee_id, l.action_type, l.days,
-                       l.quota_before, l.quota_after, l.reason, l.created_by_name, l.created_at,
-                       e.first_name, e.last_name, e.user_name,
-                       CONCAT_WS(" ", e.first_name, e.last_name) AS employee_name
-                FROM leave_quota_logs l
-                LEFT JOIN employees e ON e.id = l.employee_id';
+        $this->ensureActionType();
+        $columns = 'l.id, l.company_id, l.employee_id, l.action_type, l.days,
+                    l.quota_before, l.quota_after, l.reason, l.created_by_name, l.created_at,
+                    e.first_name, e.last_name, e.user_name,
+                    CONCAT_WS(" ", e.first_name, e.last_name) AS employee_name';
+        $columns .= $this->hasColumn('employees', 'nik') ? ', e.nik AS nik' : ', NULL AS nik';
+        $join = '';
+        if ($this->hasTable('divisions')) {
+            $columns .= ', dv.name AS division_name';
+            $join = ' LEFT JOIN divisions dv ON dv.id = e.division_id';
+        } else {
+            $columns .= ', NULL AS division_name';
+        }
+        $sql = 'SELECT ' . $columns . '
+                 FROM leave_quota_logs l
+                 LEFT JOIN employees e ON e.id = l.employee_id' . $join;
         $where = array();
         $params = array();
         if (!$isHr || $employeeIdFilter !== null) {
@@ -143,6 +171,31 @@ class LeaveQuotaLogService
         }
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $logs = array();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $name = trim((string)$row['employee_name']);
+            if ($name === '') {
+                $name = trim((string)$row['user_name']);
+            }
+            $actionType = $this->normalizeActionType($row['action_type']);
+            $logs[] = array(
+                'id' => (int)$row['id'],
+                'company_id' => (int)$row['company_id'],
+                'employee_id' => (int)$row['employee_id'],
+                'employee_name' => $name,
+                'nik' => (string)$row['nik'],
+                'division_name' => (string)$row['division_name'],
+                'action_type' => $actionType,
+                'type' => $actionType,
+                'days_changed' => (float)$row['days'],
+                'days' => (float)$row['days'],
+                'quota_before' => (float)$row['quota_before'],
+                'quota_after' => (float)$row['quota_after'],
+                'reason' => $row['reason'],
+                'created_by_name' => (string)$row['created_by_name'],
+                'created_at' => $row['created_at']
+            );
+        }
+        return $logs;
     }
 }

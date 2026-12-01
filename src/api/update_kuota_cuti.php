@@ -66,7 +66,7 @@ try {
         $logService->record(
             $logService->resolveCompanyId($companyId, $id),
             $id,
-            $mode === 'kurang' ? 'reduce' : 'add',
+            $mode === 'kurang' ? 'deduct' : 'add',
             $days,
             $before,
             $after,
@@ -77,7 +77,8 @@ try {
     Json::ok($mode === 'kurang'
         ? 'Kuota cuti berhasil dikurangi'
         : 'Kuota cuti berhasil ditambahkan',
-        array('updated' => count($ids), 'mode' => $mode, 'reason' => $reason));
+        array('updated' => count($ids), 'mode' => $mode, 'action_type' => $mode === 'kurang' ? 'deduct' : 'add',
+            'days_changed' => (float)$days, 'reason' => $reason, 'created_by_name' => $actorName));
 } catch (InvalidArgumentException $e) {
     Json::error('Karyawan dan jumlah hari tidak valid', 422);
 } catch (RuntimeException $e) {

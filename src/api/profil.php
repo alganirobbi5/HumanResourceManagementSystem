@@ -14,33 +14,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/EmployeeLeaveQuotaService.php';
+require_once __DIR__ . '/../service/EffectivePositionService.php';
 
 function profilApplyEffectivePosition(array &$profil)
 {
-    $isLeader = isset($profil['is_leader']) && (int)$profil['is_leader'] === 1;
-    $position = isset($profil['position_name']) ? trim((string)$profil['position_name']) : '';
     $designation = isset($profil['designation_title']) ? trim((string)$profil['designation_title']) : '';
-    $positionLower = strtolower($position);
-    $designationLower = strtolower($designation);
-    if ($isLeader) {
-        if ($position === '' || $positionLower === 'employee') {
-            $position = 'Leader';
-        }
-        if ($designation === '' || $designationLower === 'employee') {
-            $designation = 'Leader';
-        }
-    } else {
-        if ($position === '') {
-            $position = 'Employee';
-        }
-        if ($designation === '') {
-            $designation = 'Employee';
-        }
+    if ($designation === '' && isset($profil['designation_name'])) {
+        $designation = trim((string)$profil['designation_name']);
     }
-    $profil['position_name'] = $position;
-    $profil['designation_title'] = $designation;
-    $profil['designation_name'] = $designation;
-    $profil['jabatan'] = $position !== '' ? $position : $designation;
+    $effective = EffectivePositionService::resolve(
+        isset($profil['position_name']) ? $profil['position_name'] : '',
+        $designation,
+        !empty($profil['is_leader']),
+        isset($profil['role']) ? $profil['role'] : ''
+    );
+    $profil['position_name'] = $effective['position_name'];
+    $profil['designation_title'] = $effective['designation_title'];
+    $profil['designation_name'] = $effective['designation_name'];
+    $profil['jabatan'] = $effective['jabatan'];
+    $profil['effective_position'] = $effective['effective_position'];
 }
 
 $user = Auth::requireApi();
@@ -280,7 +272,11 @@ if ($isHr && !$employee_id_from_client) {
         'last_name' => '',
         'email' => $email,
         'phone' => '',
-        'jabatan' => null,
+        'jabatan' => 'HR',
+        'position_name' => 'HR',
+        'designation_title' => 'HR',
+        'designation_name' => 'HR',
+        'effective_position' => 'HR',
         'sisa_cuti' => 0,
         'full_name' => $user['display_name'],
         'remaining_leave' => 0,

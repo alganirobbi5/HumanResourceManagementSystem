@@ -38,6 +38,39 @@ if ($startDate !== '' && $endDate !== '' && $startDate > $endDate) {
     Json::error('Tanggal akhir tidak boleh sebelum tanggal mulai.', 400);
 }
 
+$format = isset($_GET['format']) ? strtolower(trim((string)$_GET['format'])) : '';
+$requestedAction = isset($_GET['action']) ? strtolower(trim((string)$_GET['action'])) : '';
+$isHistory = $format === 'json' || $requestedAction === 'history';
+if ($isHistory) {
+    $employeeIdFilter = isset($_GET['employee_id']) ? (int)$_GET['employee_id'] : 0;
+    $statusFilter = isset($_GET['status']) ? strtolower(trim((string)$_GET['status'])) : '';
+    if ($statusFilter !== '' && !in_array($statusFilter, array('hadir', 'terlambat', 'izin', 'cuti', 'alpha'), true)) {
+        Json::error('Status absensi tidak valid.', 422);
+    }
+    try {
+        $service = new AttendanceReportService(DBConnection::get());
+        $history = $service->history(array(
+            'company_id' => Auth::companyId(),
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'employee_id' => $employeeIdFilter,
+            'status' => $statusFilter,
+        ));
+        Json::ok('History daftar absensi', array(
+            'data' => $history,
+            'history' => $history,
+            'filters' => array(
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'employee_id' => $employeeIdFilter,
+                'status' => $statusFilter,
+            )
+        ));
+    } catch (Exception $e) {
+        Json::error('Gagal memuat history daftar absensi', 500);
+    }
+}
+
 try {
     $service = new AttendanceReportService(DBConnection::get());
     $data = $service->all(array(

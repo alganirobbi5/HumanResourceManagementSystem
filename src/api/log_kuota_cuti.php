@@ -32,8 +32,20 @@ if ($isHr) {
 
 try {
     $service = new LeaveQuotaLogService(DBConnection::pdo());
-    $logs = $service->logs($isHr, Auth::companyId(), $employeeIdFilter);
-    Json::ok('OK', array('data' => $logs));
+    $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 0;
+    $logs = $service->logs($isHr, Auth::companyId(), $employeeIdFilter, $limit > 0 ? $limit : null);
+    $summary = array('total' => count($logs), 'add' => 0, 'deduct' => 0);
+    foreach ($logs as $log) {
+        $type = isset($log['action_type']) ? (string)$log['action_type'] : '';
+        if (isset($summary[$type])) {
+            $summary[$type]++;
+        }
+    }
+    Json::ok('OK', array(
+        'data' => $logs,
+        'logs' => $logs,
+        'summary' => $summary
+    ));
 } catch (Exception $e) {
     Json::error('Gagal memuat log kuota cuti', 500);
 }
