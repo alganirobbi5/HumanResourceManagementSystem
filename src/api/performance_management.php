@@ -46,6 +46,17 @@ function ensurePerformanceSubmissionsTable(PDO $pdo)
             KEY idx_performance_employee (employee_id),
             KEY idx_performance_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS performance_comments (
+            id INT(11) NOT NULL AUTO_INCREMENT,
+            company_id INT(11) NOT NULL,
+            submission_id INT(11) NOT NULL,
+            user_id INT(11) NOT NULL,
+            comment TEXT NOT NULL,
+            created_at DATETIME NULL,
+            PRIMARY KEY (id),
+            KEY idx_performance_comments_submission (submission_id),
+            KEY idx_performance_comments_user (user_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     } catch (PDOException $e) {
         error_log('[performance] Gagal membuat tabel: ' . $e->getMessage());
     }
@@ -297,6 +308,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             }
             $row['can_review'] = $isSltActive;
             
+            // Ambil komentar untuk pengajuan ini
+            $comments = array();
+            $commentStmt = $pdo->prepare(
+                'SELECT pc.id, pc.comment, pc.created_at, u.username, e.full_name,
+                        COALESCE(u.role, e.role) AS role_label
+                 FROM performance_comments pc
+                 LEFT JOIN users u ON pc.user_id = u.id
+                 LEFT JOIN employees e ON e.id = u.employee_id
+                 WHERE pc.submission_id = ?
+                 ORDER BY pc.created_at ASC'
+            );
+            $commentStmt->execute(array($row['id']));
+            while ($c = $commentStmt->fetch(PDO::FETCH_ASSOC)) {
+                $comments[] = array(
+                    'id' => $c['id'],
+                    'author_name' => ($c['full_name'] !== '' ? $c['full_name'] : ($c['username'] !== '' ? $c['username'] : 'Anonim')),
+                    'role_label' => $c['role_label'] !== '' ? $c['role_label'] : 'SLT',
+                    'comment' => $c['comment'],
+                    'created_at' => $c['created_at']
+                );
+            }
+            $row['comments'] = $comments;
+            
             $data[] = $row;
         }
 
@@ -504,6 +538,12 @@ try {
         if ($reviewerNotes !== '') {
             $updateFields[] = 'reviewer_notes = ?';
             $updateParams[] = $reviewerNotes;
+
+            // Sinkronkan ke tabel performance_comments
+            $pdo->prepare(
+                'INSERT INTO performance_comments (company_id, submission_id, user_id, comment, created_at)
+                 VALUES (?, ?, ?, ?, NOW())'
+            )->execute(array($companyKey, $submissionId, $userId, $reviewerNotes));
         }
 
         $updateSql = 'UPDATE performance_submissions SET ' . implode(', ', $updateFields) . ' WHERE id = ?';
@@ -526,6 +566,75 @@ try {
         Json::ok('Review berhasil disimpan', array('data' => array(
             'submission_id' => $submissionId,
             'status' => $status
+        )));
+    }
+
+    if ($action === 'comment') {
+        // Cek apakah user adalah SLT aktif
+        $isSltActive = false;
+        // Cek berdasarkan role leader
+        if ($role === 'leader') {
+            $isSltActive = true;
+        }
+        // Cek berdasarkan leave_leaders table berdasarkan employee_id atau user_id
+        if (!$isSltActive) {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM leave_leaders ll
+                 JOIN users u ON u.id = ll.user_id
+                 WHERE COALESCE(ll.employee_id, u.employee_id) = ?
+                 AND u.is_active = 1 AND u.company_id = ? LIMIT 1'
+            );
+            $stmt->execute(array($employeeId, $companyKey));
+            if ($stmt->fetchColumn()) {
+                $isSltActive = true;
+            }
+        }
+
+        if (!$isSltActive) {
+            Json::error('Hanya SLT yang dapat menambahkan komentar', 403);
+        }
+
+        $submissionId = isset($body['submission_id']) ? (int)$body['submission_id'] : 0;
+        $comment = isset($body['comment']) ? trim((string)$body['comment']) : '';
+
+        if ($submissionId <= 0) {
+            Json::error('submission_id wajib diisi', 422);
+        }
+        if ($comment === '') {
+            Json::error('Comment wajib diisi', 422);
+        }
+
+        // Validasi bahwa pengajuan ada pada company_id
+        $check = $pdo->prepare('SELECT id, employee_id FROM performance_submissions WHERE id = ? AND company_id = ? LIMIT 1');
+        $check->execute(array($submissionId, $companyKey));
+        $checkSub = $check->fetch(PDO::FETCH_ASSOC);
+
+        if (!$checkSub) {
+            Json::error('Pengajuan performance tidak ditemukan', 404);
+        }
+
+        // Simpan komentar ke tabel performance_comments
+        $pdo->beginTransaction();
+        $commentStmt = $pdo->prepare(
+            'INSERT INTO performance_comments (company_id, submission_id, user_id, comment, created_at)
+             VALUES (?, ?, ?, ?, NOW())'
+        );
+        $commentStmt->execute(array($companyKey, $submissionId, $userId, $comment));
+
+        // Kirim notifikasi ke karyawan pengaju
+        $notifMsg = 'SLT memberikan komentar baru pada pengajuan performance';
+        $notifStmt = $pdo->prepare(
+            'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
+             VALUES (?, ?, ?, ?, "performance", "performance_comment", ?)'
+        );
+        $notifStmt->execute(array($companyKey, $checkSub['employee_id'], 'Komentar SLT', $notifMsg, (int)$submissionId));
+
+        $pdo->commit();
+
+        Json::ok('Komentar berhasil ditambahkan', array('data' => array(
+            'submission_id' => $submissionId,
+            'comment' => $comment,
+            'created_at' => date('Y-m-d H:i:s')
         )));
     }
 
