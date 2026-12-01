@@ -454,6 +454,10 @@ class CompanyMasterService
         if (!$stmt->fetch()) {
             throw new InvalidArgumentException('Data master tidak ditemukan', 404);
         }
+        if ($table === 'departments') {
+            $this->pdo->prepare('UPDATE employees SET department_id = NULL WHERE department_id = ? AND company_id = ?')
+                ->execute(array((int)$id, (int)$companyId));
+        }
         $sets = array('status = 0');
         $params = array();
         if ($creatorColumn !== null && $this->hasColumn($table, $creatorColumn) && $creator !== null) {
@@ -526,7 +530,17 @@ class CompanyMasterService
         if (!$stmt->fetch()) {
             throw new InvalidArgumentException('Divisi tidak ditemukan', 404);
         }
-        $this->pdo->prepare('UPDATE divisions SET status = 0, updated_at = NOW() WHERE id = ? AND company_id = ?')
+        $this->pdo->prepare('UPDATE employees SET division_id = NULL WHERE division_id = ? AND company_id = ?')
+            ->execute(array((int)$id, (int)$companyId));
+        try {
+            $hasReg = $this->pdo->query("SHOW TABLES LIKE 'company_regulations'")->fetchColumn();
+            if ($hasReg) {
+                $this->pdo->prepare('UPDATE company_regulations SET division_id = NULL WHERE division_id = ? AND company_id = ?')
+                    ->execute(array((int)$id, (int)$companyId));
+            }
+        } catch (PDOException $e) {
+        }
+        $this->pdo->prepare('DELETE FROM divisions WHERE id = ? AND company_id = ?')
             ->execute(array((int)$id, (int)$companyId));
         return true;
     }
