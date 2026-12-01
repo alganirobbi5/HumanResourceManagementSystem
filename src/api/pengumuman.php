@@ -13,7 +13,8 @@ $user = Auth::identify();
 $companyId = $user ? Auth::companyId() : null;
 $isSuperAdmin = $user && Auth::isSuperAdmin();
 $isHrUser = $user && (Auth::isHr() || Auth::isSuperAdmin());
-$employeeId = $user ? (int)$user['employee_id'] : 0;
+$employeeId = $user && isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+$userId = $user && isset($user['id']) ? (int)$user['id'] : 0;
 
 try {
     $pdo = DBConnection::pdo();
@@ -51,12 +52,20 @@ try {
         } else {
             $scopeWhere[] = 'n.company_id IS NULL';
         }
-        if (!$isHrUser && (int)$employeeId > 0) {
-            $scopeWhere[] = '(EXISTS (
-                SELECT 1 FROM notice_targets nt
-                WHERE nt.notice_id = n.id AND nt.employee_id = ?
-            ) OR n.target_type = \'all\')';
+        if (!$isHrUser) {
+            $scopeWhere[] = '(
+                n.target_type = \'all\'
+                OR (
+                    n.target_type = \'selected\'
+                    AND EXISTS (
+                        SELECT 1 FROM notice_targets nt
+                        WHERE nt.notice_id = n.id
+                          AND (nt.employee_id = ? OR nt.user_id = ?)
+                    )
+                )
+            )';
             $params[] = (int)$employeeId;
+            $params[] = (int)$userId;
         }
     }
     $sql .= ' WHERE 1 = 1';

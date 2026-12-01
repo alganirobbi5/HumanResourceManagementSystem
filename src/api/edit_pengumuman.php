@@ -18,14 +18,63 @@ require_once __DIR__ . '/../common/Json.php';
 $user = Auth::requireApiHr();
 $companyId = Auth::companyId();
 
-$data = json_decode(file_get_contents("php://input"));
+$data = Json::readRequest();
 
-$id = isset($data->id) ? (int)$data->id : 0;
-$title = isset($data->title) ? trim((string)$data->title) : '';
-$message = isset($data->message) ? trim((string)$data->message) : '';
+$id = isset($data['id']) ? (int)$data['id'] : 0;
+$title = isset($data['title']) ? trim((string)$data['title']) : '';
+$message = isset($data['message']) ? trim((string)$data['message']) : '';
 
 if ($id <= 0 || $title === '' || $message === '') {
     Json::error('id, judul, dan pesan wajib diisi', 400);
+}
+
+function editPengumumanParseRecipientIds(array $data)
+{
+    $rawRecipients = null;
+    foreach (array('recipient_employee_ids', 'employee_ids', 'target_employee_ids') as $key) {
+        if (array_key_exists($key, $data)) {
+            $rawRecipients = $data[$key];
+            break;
+        }
+    }
+    if ($rawRecipients === null) {
+        return array(null, array());
+    }
+    if (is_string($rawRecipients)) {
+        $trimmed = trim($rawRecipients);
+        if ($trimmed === '') {
+            $rawRecipients = array();
+        } else {
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded)) {
+                $rawRecipients = $decoded;
+            } elseif (strpos($trimmed, ',') !== false) {
+                $rawRecipients = explode(',', $trimmed);
+            } else {
+                $rawRecipients = array($trimmed);
+            }
+        }
+    }
+    if (!is_array($rawRecipients)) {
+        $rawRecipients = array($rawRecipients);
+    }
+    $ids = array();
+    foreach ($rawRecipients as $rawRecipient) {
+        if (is_array($rawRecipient) && isset($rawRecipient['employee_id'])) {
+            $rawRecipient = $rawRecipient['employee_id'];
+        }
+        if ($rawRecipient === null || trim((string)$rawRecipient) === '') {
+            continue;
+        }
+        if (!ctype_digit((string)$rawRecipient)) {
+            Json::error('recipient_employee_ids hanya boleh berupa id karyawan', 422);
+        }
+        $recipientId = (int)$rawRecipient;
+        if ($recipientId > 0 && !in_array($recipientId, $ids, true)) {
+            $ids[] = $recipientId;
+        }
+    }
+    return array(true, $ids);
 }
 
 try {
@@ -44,40 +93,133 @@ try {
         $hasAttachment = false;
     }
 
-    $updateBy = mb_substr((string)$user['username'], 0, 30);
+    foreach (array('target_type', 'target_filter_summary') as $colName) {
+        try {
+            $col = $pdo->query("SHOW COLUMNS FROM notices LIKE '" . $colName . "'");
+            $exists = $col && $col->fetch() !== false;
+            if (!$exists && $colName === 'target_type') {
+                $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(20) NOT NULL DEFAULT 'all'");
+            }
+            if (!$exists && $colName === 'target_filter_summary') {
+                $pdo->exec("ALTER TABLE notices ADD COLUMN target_filter_summary TEXT NULL");
+            }
+        } catch (PDOException $e) {
+        }
+    }
+    $pdo->exec('CREATE TABLE IF NOT EXISTS notice_targets (
+        id INT(11) NOT NULL AUTO_INCREMENT,
+        notice_id INT(11) NOT NULL,
+        employee_id INT(11) NOT NULL,
+        user_id INT(11) NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uq_notice_target_emp (notice_id, employee_id),
+        KEY idx_notice_targets_emp (employee_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 
-    if ($hasAttachment && isset($data->attachment) && (string)$data->attachment !== '') {
-        $check = validateAttachment($data->attachment);
+    $noticeSql = 'SELECT id, target_type FROM notices WHERE id = ?';
+    $noticeParams = array($id);
+    if ($companyId !== null) {
+        $noticeSql .= ' AND (company_id = ? OR company_id IS NULL)';
+        $noticeParams[] = (int)$companyId;
+    }
+    $noticeStmt = $pdo->prepare($noticeSql . ' LIMIT 1');
+    $noticeStmt->execute($noticeParams);
+    $noticeRow = $noticeStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$noticeRow) {
+        Json::error('Pengumuman tidak ditemukan', 404);
+    }
+
+    $targetType = isset($data['target_type']) ? strtolower(trim((string)$data['target_type'])) : '';
+    list($recipientsProvided, $recipientEmployeeIds) = editPengumumanParseRecipientIds($data);
+    if ($targetType === '' && $recipientsProvided) {
+        $targetType = 'selected';
+    }
+    if ($targetType === '' && !empty($noticeRow['target_type'])) {
+        $targetType = strtolower(trim((string)$noticeRow['target_type']));
+    }
+    if ($targetType === '') {
+        $targetType = 'all';
+    }
+    if (!in_array($targetType, array('all', 'selected'), true)) {
+        Json::error('target_type harus all atau selected', 422);
+    }
+    if ($targetType === 'selected') {
+        if (!$recipientsProvided) {
+            $existingTargetStmt = $pdo->prepare('SELECT employee_id FROM notice_targets WHERE notice_id = ?');
+            $existingTargetStmt->execute(array($id));
+            foreach ($existingTargetStmt->fetchAll(PDO::FETCH_ASSOC) as $existingTarget) {
+                $recipientEmployeeIds[] = (int)$existingTarget['employee_id'];
+            }
+            $recipientEmployeeIds = array_values(array_unique($recipientEmployeeIds));
+        }
+        if (empty($recipientEmployeeIds)) {
+            Json::error('Pilih minimal 1 karyawan penerima pengumuman', 422);
+        }
+    } else {
+        $recipientEmployeeIds = array();
+    }
+
+    $updateBy = mb_substr((string)$user['username'], 0, 30);
+    $targetFilterSummary = array(
+        'target_type' => $targetType,
+        'recipient_employee_ids' => $recipientEmployeeIds
+    );
+    $targetFilterJson = json_encode($targetFilterSummary);
+
+    $sets = array('subject = ?', 'description = ?', 'update_by = ?', 'update_date = NOW()', 'target_type = ?', 'target_filter_summary = ?');
+    $updateParams = array($title, $message, $updateBy, $targetType, $targetFilterJson);
+    if ($hasAttachment && isset($data['attachment']) && (string)$data['attachment'] !== '') {
+        $check = validateAttachment($data['attachment']);
         if (!$check['ok']) {
             Json::error($check['message'], 422);
         }
-        $updateSql = "UPDATE notices SET subject = ?, description = ?, attachment = ?, update_by = ?, update_date = NOW() WHERE id = ?";
-        $updateParams = array($title, $message, $check['value'], $updateBy, $id);
-        if ($companyId !== null) {
-            $updateSql .= ' AND (company_id = ? OR company_id IS NULL)';
-            $updateParams[] = (int)$companyId;
-        }
-        $stmt = $pdo->prepare($updateSql);
-        $stmt->execute($updateParams);
-    } else {
-        // Tanpa lampiran baru, nilai attachment lama tidak diubah.
-        $updateSql = "UPDATE notices SET subject = ?, description = ?, update_by = ?, update_date = NOW() WHERE id = ?";
-        $updateParams = array($title, $message, $updateBy, $id);
-        if ($companyId !== null) {
-            $updateSql .= ' AND (company_id = ? OR company_id IS NULL)';
-            $updateParams[] = (int)$companyId;
-        }
-        $stmt = $pdo->prepare($updateSql);
-        $stmt->execute($updateParams);
+        $sets[] = 'attachment = ?';
+        $updateParams[] = $check['value'];
     }
+    $updateSql = 'UPDATE notices SET ' . implode(', ', $sets) . ' WHERE id = ?';
+    $updateParams[] = $id;
+    if ($companyId !== null) {
+        $updateSql .= ' AND (company_id = ? OR company_id IS NULL)';
+        $updateParams[] = (int)$companyId;
+    }
+    $stmt = $pdo->prepare($updateSql);
+    $stmt->execute($updateParams);
 
-    if ($stmt->rowCount() === 0) {
-        Json::error('Pengumuman tidak ditemukan', 404);
+    $pdo->prepare('DELETE FROM notice_targets WHERE notice_id = ?')->execute(array($id));
+    if ($targetType === 'selected') {
+        $insertedRecipientIds = array();
+        foreach ($recipientEmployeeIds as $targetEmployeeId) {
+            $targetStmt = $pdo->prepare('SELECT id FROM employees WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+            $targetStmt->execute(array($targetEmployeeId, (int)$companyId));
+            if (!$targetStmt->fetch()) {
+                continue;
+            }
+            $targetUserStmt = $pdo->prepare('SELECT id FROM users WHERE employee_id = ? AND is_active = 1 ORDER BY id LIMIT 1');
+            $targetUserStmt->execute(array($targetEmployeeId));
+            $targetUser = $targetUserStmt->fetch(PDO::FETCH_ASSOC);
+            $targetUserId = $targetUser ? (int)$targetUser['id'] : null;
+            $pdo->prepare('INSERT INTO notice_targets (notice_id, employee_id, user_id) VALUES (?, ?, ?)')->execute(
+                array($id, $targetEmployeeId, $targetUserId)
+            );
+            $insertedRecipientIds[] = $targetEmployeeId;
+        }
+        $recipientEmployeeIds = $insertedRecipientIds;
+        if (empty($recipientEmployeeIds)) {
+            Json::error('Pilih minimal 1 karyawan penerima pengumuman', 422);
+        }
+        $targetFilterSummary = array(
+            'target_type' => 'selected',
+            'recipient_employee_ids' => $recipientEmployeeIds
+        );
+        $pdo->prepare('UPDATE notices SET target_filter_summary = ? WHERE id = ?')->execute(array(json_encode($targetFilterSummary), $id));
     }
 
     echo json_encode([
         "success" => true,
-        "message" => "Pengumuman berhasil diperbarui"
+        "message" => "Pengumuman berhasil diperbarui",
+        "target_type" => $targetType,
+        "recipient_employee_ids" => $recipientEmployeeIds
     ]);
     exit;
 } catch (PDOException $e) {
