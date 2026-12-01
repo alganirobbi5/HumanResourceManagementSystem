@@ -62,8 +62,15 @@ if (!$pemohonEmployeeId) {
 }
 
 $data = Json::readRequest();
-$leaderUserId = isset($data['leader_user_id']) ? (int)$data['leader_user_id'] : 0;
+$leaderInput = 0;
+foreach (array('leader_user_id', 'leader_id', 'slt_id', 'approver_id') as $leaderKey) {
+    if (isset($data[$leaderKey]) && (int)$data[$leaderKey] > 0) {
+        $leaderInput = (int)$data[$leaderKey];
+        break;
+    }
+}
 $leaderService = new LeaveLeaderService();
+$leaderUserId = $leaderService->resolveLeaderUserId($leaderInput, $companyId);
 if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
     Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
 }

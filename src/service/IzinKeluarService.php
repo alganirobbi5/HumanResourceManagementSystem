@@ -110,7 +110,17 @@ class IzinKeluarService
             throw new InvalidArgumentException('Karyawan tidak valid', 422);
         }
 
-        $leaderUserId = isset($input['leader_user_id']) ? (int)$input['leader_user_id'] : 0;
+        $leaderInput = 0;
+        foreach (array('leader_user_id', 'leader_id', 'slt_id', 'approver_id') as $leaderKey) {
+            if (isset($input[$leaderKey]) && (int)$input[$leaderKey] > 0) {
+                $leaderInput = (int)$input[$leaderKey];
+                break;
+            }
+        }
+        $leaderUserId = $this->leaders->resolveLeaderUserId($leaderInput, $companyId);
+        if ($leaderUserId <= 0) {
+            $leaderUserId = isset($input['leader_user_id']) ? (int)$input['leader_user_id'] : 0;
+        }
         if ($currentUserId !== null && $leaderUserId === (int)$currentUserId) {
             throw new InvalidArgumentException('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
         }
