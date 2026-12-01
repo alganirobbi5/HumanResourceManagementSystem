@@ -108,7 +108,7 @@ if (!$isHr) {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, u.avatar
+    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, e.jabatan, u.avatar
                            FROM users u 
                            JOIN employees e ON e.id = u.employee_id 
                            WHERE u.employee_id = ? LIMIT 1");
@@ -150,7 +150,7 @@ if ($isHr && $employee_id_from_client) {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, u.avatar
+    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, e.jabatan, u.avatar
                            FROM users u 
                            JOIN employees e ON e.id = u.employee_id 
                            WHERE u.employee_id = ? LIMIT 1");
@@ -228,6 +228,7 @@ if ($isHr && !$employee_id_from_client) {
         'last_name' => '',
         'email' => $email,
         'phone' => '',
+        'jabatan' => null,
         'sisa_cuti' => 0,
         'full_name' => $user['display_name'],
         'remaining_leave' => 0,
