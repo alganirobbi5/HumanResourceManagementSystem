@@ -249,7 +249,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         // Apply filters
-        if ($status !== '' && in_array($status, array('submitted', 'pending', 'approved'), true)) {
+        $validStatuses = array('pending', 'on_review', 'need_action', 'approved');
+        if ($status !== '' && in_array($status, $validStatuses, true)) {
             $rows = array_filter($rows, function ($row) use ($status) {
                 return (string)($row['status'] ?? '') === $status;
             });
@@ -276,6 +277,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             $row['employee_name'] = $row['employee_name'] !== ''
                 ? $row['employee_name']
                 : 'Karyawan';
+            
+            // Determine if current user can review (only SLT aktif)
+            $isSltActive = false;
+            if ($role === 'leader') {
+                $isSltActive = true;
+            }
+            if (!$isSltActive) {
+                $stmt = $pdo->prepare(
+                    'SELECT 1 FROM leave_leaders ll
+                     JOIN users u ON u.id = ll.user_id
+                     WHERE COALESCE(ll.employee_id, u.employee_id) = ?
+                     AND u.is_active = 1 AND u.company_id = ? LIMIT 1'
+                );
+                $stmt->execute(array($employeeIdFromAuth, $companyKey));
+                if ($stmt->fetchColumn()) {
+                    $isSltActive = true;
+                }
+            }
+            $row['can_review'] = $isSltActive;
+            
             $data[] = $row;
         }
 
@@ -313,7 +334,7 @@ try {
         $stmt = $pdo->prepare(
             'INSERT INTO performance_submissions
              (employee_id, company_id, reviewer_id, period, score, strengths, areas_for_improvement, goals_for_next_period, attachment_name, attachment_path, attachment_mime, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "submitted", NOW(), NOW())'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", NOW(), NOW())'
         );
         $stmt->execute(array(
             $employeeId,
@@ -381,8 +402,9 @@ try {
         if ((int)($submission['employee_id'] ?? 0) !== $employeeId) {
             Json::error('Anda hanya boleh meresubmit pengajuan milik sendiri', 403);
         }
-        if ((string)($submission['status'] ?? '') !== 'pending') {
-            Json::error('Hanya pengajuan dengan status "pending" yang dapat diresubmit', 422);
+        $currentStatus = (string)($submission['status'] ?? '');
+        if ($currentStatus !== 'need_action' && $currentStatus !== 'pending') {
+            Json::error('Hanya pengajuan dengan status "need_action" atau "pending" yang dapat diresubmit', 422);
         }
 
         $pdo->beginTransaction();
@@ -403,7 +425,7 @@ try {
         }
 
         // Perbarui status menjadi submitted
-        $pdo->prepare('UPDATE performance_submissions SET status = "submitted", updated_at = NOW() WHERE id = ?')->execute(array($submissionId));
+        $pdo->prepare('UPDATE performance_submissions SET status = "pending", updated_at = NOW() WHERE id = ?')->execute(array($submissionId));
 
         $pdo->commit();
 
@@ -429,27 +451,49 @@ try {
         if ($submissionId <= 0) {
             Json::error('id wajib diisi', 422);
         }
-        if ($status !== 'approved' && $status !== 'pending') {
-            Json::error('status harus "approved" atau "pending"', 422);
+
+        // Cek apakah user adalah SLT aktif
+        $isSltActive = false;
+        // Cek berdasarkan role leader
+        if ($role === 'leader') {
+            $isSltActive = true;
         }
-        if ($status === 'pending' && $reviewerNotes === '') {
-            Json::error('reviewer_notes wajib diisi ketika status "pending"', 422);
+        // Cek berdasarkan leave_leaders table berdasarkan employee_id atau user_id
+        if (!$isSltActive) {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM leave_leaders ll
+                 JOIN users u ON u.id = ll.user_id
+                 WHERE COALESCE(ll.employee_id, u.employee_id) = ?
+                 AND u.is_active = 1 AND u.company_id = ? LIMIT 1'
+            );
+            $stmt->execute(array($employeeId, $companyKey));
+            if ($stmt->fetchColumn()) {
+                $isSltActive = true;
+            }
         }
 
-        // Cek kepemilikan approver atau HR
+        if (!$isSltActive) {
+            Json::error('Hanya SLT yang dapat meninjau atau menyetujui Performance Management', 403);
+        }
+
+        // Validasi status review hanya menerima 'on_review', 'need_action', atau 'approved'
+        $validReviewStatuses = array('on_review', 'need_action', 'approved');
+        if (!in_array($status, $validReviewStatuses, true)) {
+            Json::error('status harus "on_review", "need_action", atau "approved"', 422);
+        }
+
+        // Jika status need_action, wajibkan reviewer_notes
+        if ($status === 'need_action' && $reviewerNotes === '') {
+            Json::error('reviewer_notes wajib diisi ketika status "need_action"', 422);
+        }
+
+        // Cek kepemilikan pengajuan
         $check = $pdo->prepare('SELECT employee_id, reviewer_id, status FROM performance_submissions WHERE id = ? AND company_id = ? LIMIT 1');
         $check->execute(array($submissionId, $companyKey));
         $submission = $check->fetch(PDO::FETCH_ASSOC);
 
         if (!$submission) {
             Json::error('Pengajuan performance tidak ditemukan', 404);
-        }
-
-        $isApprover = (int)($submission['reviewer_id'] ?? 0) === $userId;
-        $isHrCheck = Auth::isHr();
-
-        if (!$isApprover && !$isHrCheck) {
-            Json::error('Anda tidak berwenang mereview pengajuan ini', 403);
         }
 
         $pdo->beginTransaction();
