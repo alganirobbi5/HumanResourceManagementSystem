@@ -163,8 +163,14 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
         throw new InvalidArgumentException('Jenis bukti tidak didukung', 422);
     }
     $dir = __DIR__ . '/../../uploads/medical_claims';
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-        throw new RuntimeException('Folder bukti tidak tersedia', 500);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0777, true);
+    }
+    if (!is_dir($dir)) {
+        throw new RuntimeException('Folder bukti tidak tersedia: ' . $dir, 500);
     }
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {

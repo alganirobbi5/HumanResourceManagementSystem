@@ -79,10 +79,13 @@ function tambahPengumumanParseRecipientIds(array $data)
         if ($rawRecipient === null || trim((string)$rawRecipient) === '') {
             continue;
         }
-        if (!ctype_digit((string)$rawRecipient)) {
+        if (is_int($rawRecipient) || (is_string($rawRecipient) && ctype_digit($rawRecipient))) {
+            $id = (int)$rawRecipient;
+        } elseif (is_numeric($rawRecipient) && (int)$rawRecipient == $rawRecipient && (int)$rawRecipient > 0) {
+            $id = (int)$rawRecipient;
+        } else {
             Json::error('recipient_employee_ids hanya boleh berupa id karyawan', 422);
         }
-        $id = (int)$rawRecipient;
         if ($id > 0 && !in_array($id, $ids, true)) {
             $ids[] = $id;
         }
