@@ -152,7 +152,7 @@ if ($employeeId <= 0 && !empty($_GET['employee_id'])) {
     $employeeId = (int)$_GET['employee_id'];
 }
 $isUpdate = in_array($method, array('PUT', 'PATCH'), true)
-    || ($method === 'POST' && ($action === 'update' || ($employeeId > 0 && $action !== 'create')));
+    || ($method === 'POST' && ($action === 'update' || ($employeeId > 0 && $action !== 'create' && !in_array($action, array('delete', 'bulk_delete', 'hapus'), true))));
 
 if ($isUpdate) {
     if (!Auth::isHr() && !Auth::isSuperAdmin()) {
@@ -259,6 +259,110 @@ if (isset($_GET['meta']) && (string)$_GET['meta'] === '1') {
 
 if ($method === 'POST') {
     Auth::requireApiHr();
+    if (in_array($action, array('delete', 'bulk_delete', 'hapus'), true)) {
+        $companyId = Auth::companyId();
+        if ($companyId === null) {
+            Json::error('company_id tidak tersedia', 403);
+        }
+        $rawIds = array();
+        if (isset($data['employee_ids']) && is_array($data['employee_ids'])) {
+            $rawIds = $data['employee_ids'];
+        } elseif (isset($data['employee_id'])) {
+            $rawIds = array($data['employee_id']);
+        } elseif (isset($data['id'])) {
+            $rawIds = array($data['id']);
+        } elseif ($employeeId > 0) {
+            $rawIds = array($employeeId);
+        }
+        $ids = array();
+        foreach ($rawIds as $rawId) {
+            if ($rawId === null || (string)$rawId === '') {
+                continue;
+            }
+            if (!ctype_digit((string)$rawId)) {
+                Json::error('employee_ids hanya boleh berupa angka', 422);
+            }
+            $intId = (int)$rawId;
+            if ($intId > 0 && !in_array($intId, $ids, true)) {
+                $ids[] = $intId;
+            }
+        }
+        if (empty($ids)) {
+            Json::error('employee_ids tidak boleh kosong', 422);
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $params = array_merge(array((int)$companyId), $ids);
+        $stmt = $db->getPdo()->prepare(
+            'SELECT e.id FROM employees e
+             WHERE e.company_id = ? AND e.id IN (' . $placeholders . ')'
+        );
+        $stmt->execute($params);
+        $validIds = array();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $validIds[] = (int)$row['id'];
+        }
+        if (empty($validIds)) {
+            Json::error('Tidak ada karyawan valid yang dapat dihapus', 404);
+        }
+
+        // Kecualikan akun yang terhubung ke role hr/super_admin.
+        $adminStmt = $db->getPdo()->prepare(
+            'SELECT employee_id FROM users WHERE employee_id IN (' . implode(',', array_fill(0, count($validIds), '?')) . ')
+             AND role IN ("hr", "super_admin")'
+        );
+        $adminStmt->execute($validIds);
+        $protectedIds = array();
+        foreach ($adminStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($row['employee_id'] !== null) {
+                $protectedIds[] = (int)$row['employee_id'];
+            }
+        }
+        $targetIds = array_values(array_diff($validIds, $protectedIds));
+        if (empty($targetIds)) {
+            Json::error('Akun admin tidak dapat dihapus', 403);
+        }
+
+        $pdo = $db->getPdo();
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->beginTransaction();
+        try {
+            $idPlaceholders = implode(',', array_fill(0, count($targetIds), '?'));
+            $pdo->prepare('DELETE FROM leave_leaders WHERE employee_id IN (' . $idPlaceholders . ')')
+                ->execute($targetIds);
+            foreach (array('employee_leaves', 'leave_balances') as $table) {
+                try {
+                    $tableCheck = $pdo->prepare('SHOW TABLES LIKE ?');
+                    $tableCheck->execute(array($table));
+                    if ($tableCheck->fetch()) {
+                        $pdo->prepare('DELETE FROM ' . $table . ' WHERE employee_id IN (' . $idPlaceholders . ')')
+                            ->execute($targetIds);
+                    }
+                } catch (PDOException $e) {
+                }
+            }
+            $pdo->prepare('DELETE FROM users WHERE employee_id IN (' . $idPlaceholders . ') AND role = "employee"')
+                ->execute($targetIds);
+            $deleteStmt = $pdo->prepare(
+                'DELETE FROM employees WHERE company_id = ? AND id IN (' . $idPlaceholders . ')'
+            );
+            $deleteStmt->execute(array_merge(array((int)$companyId), $targetIds));
+            $deletedCount = $deleteStmt->rowCount();
+            $pdo->commit();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Json::error('Gagal menghapus karyawan', 500);
+        }
+
+        Json::ok('Karyawan berhasil dihapus', array(
+            'deleted_count' => (int)$deletedCount,
+            'deleted_ids' => $targetIds
+        ));
+        exit;
+    }
+
     if ($action === 'create') {
         $firstName = isset($data['first_name']) ? $data['first_name'] : (isset($data['firstName']) ? $data['firstName'] : '');
         $lastName = isset($data['last_name']) ? $data['last_name'] : (isset($data['lastName']) ? $data['lastName'] : '');
