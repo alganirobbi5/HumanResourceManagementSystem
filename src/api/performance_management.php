@@ -260,7 +260,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         // Apply filters
-        $validStatuses = array('pending', 'on_review', 'need_action', 'approved');
+        $validStatuses = array('submitted', 'on_reviewed', 'feedback', 'need_revise', 'revised', 'need_action', 'approved', 'rejected', 'completed', 'not_completed');
         if ($status !== '' && in_array($status, $validStatuses, true)) {
             $rows = array_filter($rows, function ($row) use ($status) {
                 return (string)($row['status'] ?? '') === $status;
@@ -437,8 +437,9 @@ try {
             Json::error('Anda hanya boleh meresubmit pengajuan milik sendiri', 403);
         }
         $currentStatus = (string)($submission['status'] ?? '');
-        if ($currentStatus !== 'need_action' && $currentStatus !== 'pending') {
-            Json::error('Hanya pengajuan dengan status "need_action" atau "pending" yang dapat diresubmit', 422);
+        $resubmitAllowedStatuses = array('feedback', 'need_revise', 'need_action', 'rejected');
+        if (!in_array($currentStatus, $resubmitAllowedStatuses, true)) {
+            Json::error('Hanya pengajuan dengan status "' . implode(', ', $resubmitAllowedStatuses) . '" yang dapat diresubmit', 422);
         }
 
         $pdo->beginTransaction();
@@ -454,30 +455,54 @@ try {
             $updateSql = 'UPDATE performance_submissions SET ' . implode(', ', $updateFields) . ' WHERE id = ?';
             $updateParams[] = $submissionId;
             $pdo->prepare($updateSql)->execute($updateParams);
+            
+            // Otomatub ubah status menjadi 'revised'
+            $pdo->prepare('UPDATE performance_submissions SET status = "revised", updated_at = NOW() WHERE id = ?')->execute(array($submissionId));
         } elseif ($newDescription !== '') {
             $pdo->prepare('UPDATE performance_submissions SET description = ?, updated_at = NOW() WHERE id = ?')->execute(array($newDescription, $submissionId));
+            // Jika deskripsi diisi tetapi file tidak diubah, tetap simpan status lama
         }
 
-        // Perbarui status menjadi submitted
-        $pdo->prepare('UPDATE performance_submissions SET status = "pending", updated_at = NOW() WHERE id = ?')->execute(array($submissionId));
+        // Jika status sebelumnya adalah feedback/need_revise/need_action/rejected, ubah jadi revised
+        if ($currentStatus !== 'revised') {
+            $pdo->prepare('UPDATE performance_submissions SET status = "revised", updated_at = NOW() WHERE id = ?')->execute(array($submissionId));
+        }
 
         $pdo->commit();
 
-        // Kirim notifikasi ke approver
-        $notifMsg = 'Pengajuan performance diperbaikan dan dikirim kembali untuk review. ID: ' . $submissionId;
+        // Kirim notifikasi ke SLT tujuan bahwa ada revisi baru
+        $notifMsg = 'Pengajuan performance telah direvisi oleh karyawan. ID: ' . $submissionId;
         $notifStmt = $pdo->prepare(
             'INSERT INTO notifications (company_id, recipient_user_id, title, message, type, related_entity_type, related_entity_id)
              VALUES (?, ?, ?, ?, "performance", "performance_submission", ?)'
         );
-        $notifStmt->execute(array($companyKey, $submission['reviewer_id'] ?? 0, 'Performance Diresubmit', $notifMsg, (int)$submissionId));
+        // Cari SLT untuk perusahaan ini
+        $sltStmt = $pdo->prepare(
+            'SELECT u.id FROM users u
+             JOIN leave_leaders ll ON ll.user_id = u.id
+             WHERE u.is_active = 1 AND u.company_id = ? AND ll.employee_id = ?
+             LIMIT 1'
+        );
+        $sltStmt->execute(array($companyKey, $submission['employee_id'] ?? 0));
+        $sltRow = $sltStmt->fetch(PDO::FETCH_ASSOC);
+        if ($sltRow) {
+            $notifStmt->execute(array($companyKey, (int)$sltRow['id'], 'Revisi Performance', $notifMsg, (int)$submissionId));
+        } else {
+            // Fallback: kirim ke HR
+            $hrStmt = $pdo->prepare('SELECT id FROM users WHERE role = "hr" AND is_active = 1 AND company_id = ?');
+            $hrStmt->execute(array($companyKey));
+            foreach ($hrStmt->fetchAll(PDO::FETCH_ASSOC) as $hrRow) {
+                $notifStmt->execute(array($companyKey, (int)$hrRow['id'], 'Revisi Performance', $notifMsg, (int)$submissionId));
+            }
+        }
 
         Json::ok('Pengajuan performance berhasil diresubmit', array('data' => array(
             'submission_id' => $submissionId,
-            'status' => 'submitted'
+            'status' => 'revised'
         )));
     }
 
-    if ($action === 'review') {
+if ($action === 'review') {
         $submissionId = isset($body['id']) ? (int)$body['id'] : 0;
         $status = trim((string)$body['status']);
         $reviewerNotes = trim((string)$body['reviewer_notes']);
@@ -486,7 +511,7 @@ try {
             Json::error('id wajib diisi', 422);
         }
 
-        // Cek apakah user adalah SLT aktif
+        // Cek apakah user adalah SLT aktif (hanya SLT yang boleh review dan comment)
         $isSltActive = false;
         // Cek berdasarkan role leader
         if ($role === 'leader') {
@@ -510,15 +535,15 @@ try {
             Json::error('Hanya SLT yang dapat meninjau atau menyetujui Performance Management', 403);
         }
 
-        // Validasi status review hanya menerima 'on_review', 'need_action', atau 'approved'
-        $validReviewStatuses = array('on_review', 'need_action', 'approved');
-        if (!in_array($status, $validReviewStatuses, true)) {
-            Json::error('status harus "on_review", "need_action", atau "approved"', 422);
+// Validasi status review harus termasuk dalam 10 daftar status resmi
+        if (!in_array($status, $validStatuses, true)) {
+            Json::error('status harus ' . implode(', ', $validStatuses), 422);
         }
 
-        // Jika status need_action, wajibkan reviewer_notes
-        if ($status === 'need_action' && $reviewerNotes === '') {
-            Json::error('reviewer_notes wajib diisi ketika status "need_action"', 422);
+        // Wajibkan reviewer_notes jika SLT memilih status 'feedback', 'need_revise', 'need_action', 'rejected', atau 'not_completed'
+        $notesRequiredStatuses = array('feedback', 'need_revise', 'need_action', 'rejected', 'not_completed');
+        if (in_array($status, $notesRequiredStatuses, true) && $reviewerNotes === '') {
+            Json::error('reviewer_notes wajib diisi ketika status "' . $status . '"', 422);
         }
 
         // Cek kepemilikan pengajuan
