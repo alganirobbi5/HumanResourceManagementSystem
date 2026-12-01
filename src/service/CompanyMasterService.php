@@ -224,7 +224,7 @@ class CompanyMasterService
     public function officeLocations($companyId)
     {
         list($where, $params) = $this->whereCompany($this->companyValue($companyId), '');
-        $stmt = $this->pdo->prepare('SELECT * FROM office_locations' . $where . ' ORDER BY id');
+        $stmt = $this->pdo->prepare('SELECT id, company_id, nama_lokasi, latitude, longitude, radius_meter, created_at FROM office_locations' . $where . ' ORDER BY id ASC');
         $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
@@ -294,6 +294,7 @@ class CompanyMasterService
             'longitude' => (string)$row['longitude'],
             'radius' => (string)$row['radius_meter'],
             'radius_meter' => (string)$row['radius_meter'],
+            'created_at' => isset($row['created_at']) ? $row['created_at'] : null,
         );
     }
 

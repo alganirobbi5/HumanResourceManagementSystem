@@ -26,18 +26,34 @@ $method = $_SERVER['REQUEST_METHOD'];
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $master = new CompanyMasterService($pdo);
+
 $data = in_array($method, array('POST', 'PUT', 'PATCH', 'DELETE'), true)
     ? Json::readRequest()
     : array();
 
-function targetCompanyId($isSuperAdmin, $data, PDO $pdo)
+$override = isset($data['_method']) ? strtoupper(trim((string)$data['_method'])) : '';
+if ($method === 'POST' && in_array($override, array('PUT', 'PATCH', 'DELETE'), true)) {
+    $method = $override;
+}
+$action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
+if ($method === 'POST' && in_array($action, array('update', 'edit', 'put', 'patch'), true)) {
+    $method = 'PUT';
+}
+if ($method === 'POST' && in_array($action, array('delete', 'hapus', 'remove'), true)) {
+    $method = 'DELETE';
+}
+if ($method === 'POST' && in_array($action, array('create', 'tambah', 'add'), true)) {
+    $action = 'create';
+}
+
+function targetCompanyId($isSuperAdmin, array $data, PDO $pdo)
 {
     if (!$isSuperAdmin) {
         $companyId = Auth::companyId();
         if ($companyId === null) {
             Json::error('company_id tidak tersedia untuk akun ini', 403);
         }
-        return $companyId;
+        return (int)$companyId;
     }
     $companyId = isset($data['company_id'])
         ? (int)$data['company_id']
@@ -53,85 +69,148 @@ function targetCompanyId($isSuperAdmin, $data, PDO $pdo)
     return $companyId;
 }
 
-function locationPayload($data)
+function locationList(PDO $pdo, CompanyMasterService $master, $companyId)
+{
+    $rows = array();
+    foreach ($master->officeLocations($companyId) as $row) {
+        $rows[] = $master->formatLocation($row);
+    }
+    return $rows;
+}
+
+function normalizeCoordinate($value, $min, $max, $label)
+{
+    $value = str_replace(',', '.', trim((string)$value));
+    if (!is_numeric($value)) {
+        Json::error($label . ' harus berupa angka', 422);
+    }
+    $number = (float)$value;
+    if ($number < $min || $number > $max) {
+        Json::error($label . ' berada di luar rentang yang valid', 422);
+    }
+    return $value;
+}
+
+function validateLocationInput(array $data, array $existing = null)
 {
     $name = isset($data['name'])
         ? trim((string)$data['name'])
         : (isset($data['nama_lokasi']) ? trim((string)$data['nama_lokasi']) : '');
-    $latitude = isset($data['latitude']) ? $data['latitude'] : '';
-    $longitude = isset($data['longitude']) ? $data['longitude'] : '';
-    $radius = isset($data['radius'])
-        ? $data['radius']
-        : (isset($data['radius_meter']) ? $data['radius_meter'] : '');
-
+    if ($existing !== null && $name === '' && isset($existing['nama_lokasi'])) {
+        $name = trim((string)$existing['nama_lokasi']);
+    }
     if ($name === '' || strlen($name) > 100) {
-        Json::error('name/nama_lokasi wajib diisi (maksimal 100 karakter)', 422);
+        Json::error('nama_lokasi wajib diisi (maksimal 100 karakter)', 422);
     }
-    if (!is_numeric($latitude) || (float)$latitude < -90 || (float)$latitude > 90) {
-        Json::error('Latitude tidak valid', 422);
+
+    $latitudeInput = array_key_exists('latitude', $data) ? $data['latitude'] : null;
+    if ($latitudeInput === null && $existing !== null) {
+        $latitudeInput = $existing['latitude'];
     }
-    if (!is_numeric($longitude) || (float)$longitude < -180 || (float)$longitude > 180) {
-        Json::error('Longitude tidak valid', 422);
+    $longitudeInput = array_key_exists('longitude', $data) ? $data['longitude'] : null;
+    if ($longitudeInput === null && $existing !== null) {
+        $longitudeInput = $existing['longitude'];
     }
-    if (!is_numeric($radius) || (float)$radius <= 0) {
-        Json::error('Radius tidak valid', 422);
+    $radiusInput = null;
+    if (array_key_exists('radius', $data)) {
+        $radiusInput = $data['radius'];
+    } elseif (array_key_exists('radius_meter', $data)) {
+        $radiusInput = $data['radius_meter'];
+    } elseif ($existing !== null) {
+        $radiusInput = $existing['radius_meter'];
     }
+    if ($radiusInput === null || $radiusInput === '') {
+        $radiusInput = 100;
+    }
+
+    $latitude = normalizeCoordinate($latitudeInput, -90, 90, 'Latitude');
+    $longitude = normalizeCoordinate($longitudeInput, -180, 180, 'Longitude');
+
+    $radiusString = trim((string)$radiusInput);
+    $radiusString = str_replace(',', '.', $radiusString);
+    if (!ctype_digit(ltrim($radiusString, '+')) || strpos($radiusString, '.') !== false) {
+        Json::error('radius_meter harus berupa integer', 422);
+    }
+    $radius = (int)$radiusString;
+    if ($radius < 10) {
+        Json::error('radius_meter minimal 10', 422);
+    }
+
     return array($name, $latitude, $longitude, $radius);
 }
 
 try {
     if ($method === 'GET') {
         $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
-        $rows = array();
-        foreach ($master->officeLocations($companyId) as $row) {
-            $rows[] = $master->formatLocation($row);
-        }
-        Json::ok('OK', array('data' => $rows, 'company_id' => $companyId));
+        $rows = locationList($pdo, $master, $companyId);
+        Json::ok('OK', array(
+            'data' => $rows,
+            'locations' => $rows,
+            'company_id' => $companyId
+        ));
     }
 
-    if ($method === 'POST') {
+    if ($method === 'POST' && $action !== 'create' && $action !== '') {
+        // handled by method override above
+    }
+
+    if ($method === 'POST' || $action === 'create') {
         $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
-        list($name, $latitude, $longitude, $radius) = locationPayload($data);
+        list($name, $latitude, $longitude, $radius) = validateLocationInput($data);
         $id = $master->addOfficeLocation($companyId, $name, $latitude, $longitude, $radius);
+        $location = $master->formatLocation($master->officeLocation($id, $companyId));
         Json::out(array(
             'success' => true,
             'message' => 'Lokasi kantor berhasil ditambahkan',
-            'data' => $master->formatLocation($master->officeLocation($id))
+            'data' => $location,
+            'location' => $location,
+            'locations' => locationList($pdo, $master, $companyId),
+            'company_id' => $companyId
         ), 201);
     }
 
-    if ($method === 'PUT' || $method === 'PATCH') {
+    if ($method === 'PUT') {
+        $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
         $id = isset($data['id']) ? (int)$data['id'] : 0;
         if ($id <= 0) {
             Json::error('id lokasi wajib diisi', 422);
         }
-        $scope = $isSuperAdmin ? null : Auth::companyId();
-        if (!$master->officeLocation($id, $scope)) {
+        $existing = $master->officeLocation($id, $companyId);
+        if (!$existing) {
             Json::error('Lokasi kantor tidak ditemukan', 404);
         }
-        list($name, $latitude, $longitude, $radius) = locationPayload($data);
-        $master->updateOfficeLocation($id, $name, $latitude, $longitude, $radius, $scope);
+        list($name, $latitude, $longitude, $radius) = validateLocationInput($data, $existing);
+        $master->updateOfficeLocation($id, $name, $latitude, $longitude, $radius, $companyId);
+        $location = $master->formatLocation($master->officeLocation($id, $companyId));
         Json::ok('Lokasi kantor berhasil diperbarui', array(
-            'data' => $master->formatLocation($master->officeLocation($id))
+            'data' => $location,
+            'location' => $location,
+            'locations' => locationList($pdo, $master, $companyId),
+            'company_id' => $companyId
         ));
     }
 
     if ($method === 'DELETE') {
-        $id = isset($data['id'])
-            ? (int)$data['id']
-            : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
+        $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
+        $id = isset($data['id']) ? (int)$data['id'] : 0;
+        if ($id <= 0 && isset($_GET['id'])) {
+            $id = (int)$_GET['id'];
+        }
         if ($id <= 0) {
             Json::error('id lokasi wajib diisi', 422);
         }
-        $scope = $isSuperAdmin ? null : Auth::companyId();
-        if (!$master->officeLocation($id, $scope)) {
+        $existing = $master->officeLocation($id, $companyId);
+        if (!$existing) {
             Json::error('Lokasi kantor tidak ditemukan', 404);
         }
-        $master->removeOfficeLocation($id, $scope);
-        Json::ok('Lokasi kantor berhasil dihapus');
+        $master->removeOfficeLocation($id, $companyId);
+        Json::ok('Lokasi kantor berhasil dihapus', array(
+            'locations' => locationList($pdo, $master, $companyId),
+            'company_id' => $companyId
+        ));
     }
+
+    Json::error('Method tidak diizinkan', 405);
 } catch (PDOException $e) {
     Json::error('Gagal mengelola lokasi kantor', 500);
 }
-
-Json::error('Method tidak diizinkan', 405);
