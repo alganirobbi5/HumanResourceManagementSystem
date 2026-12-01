@@ -598,6 +598,65 @@ try {
         Json::ok('Pesan berhasil dikirim', array('data' => array('ticket_id' => $ticketId)));
     }
 
+    if ($action === 'update_status') {
+        if (!$isHr) Json::error('Hanya HR yang dapat mengubah status tiket', 403);
+        $ticketId = isset($body['ticket_id']) ? (int)$body['ticket_id']
+            : (isset($body['id']) ? (int)$body['id'] : 0);
+        $status = strtolower(trim((string)($body['status'] ?? $body['pipeline_status'] ?? '')));
+        $valid = array('submitted', 'in_progress', 'attached', 'completed');
+        if ($ticketId <= 0 || !in_array($status, $valid, true)) {
+            Json::error('ticket_id dan status wajib valid', 422);
+        }
+        $select = 'SELECT * FROM hr_tickets WHERE id = ?';
+        $params = array($ticketId);
+        if ($companyId !== null) { $select .= ' AND company_id = ?'; $params[] = (int)$companyId; }
+        $stmt = $pdo->prepare($select . ' LIMIT 1');
+        $stmt->execute($params);
+        $ticket = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$ticket) Json::error('Tiket tidak ditemukan', 404);
+        $pdo->prepare('UPDATE hr_tickets SET pipeline_status = ?, updated_at = NOW() WHERE id = ?')
+            ->execute(array($status, $ticketId));
+        ticketNotifyUser($pdo, $companyId, (int)$ticket['user_id'], 'Status Tiket Diperbarui',
+            'Tiket ' . $ticket['ticket_number'] . ' kini berstatus ' . $status, $ticketId);
+        Json::ok('Status tiket diperbarui', array('data' => array('ticket_id' => $ticketId, 'status' => $status)));
+    }
+
+    if ($action === 'attach') {
+        $ticketId = isset($body['ticket_id']) ? (int)$body['ticket_id']
+            : (isset($body['id']) ? (int)$body['id'] : 0);
+        if ($ticketId <= 0) Json::error('ticket_id wajib diisi', 422);
+        $select = 'SELECT * FROM hr_tickets WHERE id = ?';
+        $params = array($ticketId);
+        if ($companyId !== null) { $select .= ' AND company_id = ?'; $params[] = (int)$companyId; }
+        if (!$isHr) { $select .= ' AND (user_id = ? OR employee_id = ?)'; $params[] = $userId; $params[] = $employeeId; }
+        $stmt = $pdo->prepare($select . ' LIMIT 1');
+        $stmt->execute($params);
+        $ticket = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$ticket) Json::error('Tiket tidak ditemukan', 404);
+        $attachment = ticketResolveAttachment($body);
+        if ($attachment === null) Json::error('Lampiran wajib diisi', 422);
+        $pdo->beginTransaction();
+        $msgStmt = $pdo->prepare(
+            'INSERT INTO hr_ticket_messages (ticket_id, sender_user_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())'
+        );
+        $msgStmt->execute(array($ticketId, $userId, ticketActorName($user), $isHr ? 'hr' : 'employee', null,
+            $attachment['name'], $attachment['path'], $attachment['mime']));
+        $msgId = (int)$pdo->lastInsertId();
+        $updates = array('updated_at = NOW()', 'hr_attachment_name = ?', 'hr_attachment_path = ?', 'hr_attachment_mime = ?');
+        $uparams = array($attachment['name'], $attachment['path'], $attachment['mime']);
+        if (($ticket['pipeline_status'] ?? '') !== 'completed') $updates[] = 'pipeline_status = "attached"';
+        $uparams[] = $ticketId;
+        $pdo->prepare('UPDATE hr_tickets SET ' . implode(', ', $updates) . ' WHERE id = ?')->execute($uparams);
+        $pdo->commit();
+        Json::ok('Lampiran berhasil diunggah', array('data' => array(
+            'id' => $msgId,
+            'file_name' => $attachment['name'],
+            'url' => ticketUrl($attachment['path']),
+            'mime' => $attachment['mime'],
+        )));
+    }
+
     Json::error('Aksi tidak dikenal', 400);
 } catch (InvalidArgumentException $e) {
     if (isset($pdo) && $pdo->inTransaction()) {
