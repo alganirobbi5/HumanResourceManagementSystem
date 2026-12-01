@@ -306,19 +306,28 @@ function regFetchRow(PDO $pdo, $id, $companyKeyValue)
 
 function regResolveDivision(PDO $pdo, $companyKeyValue, $value)
 {
-    if ($value === null || $value === '' || (int)$value === 0) {
-        return null;
+    if ($value === null) return null;
+    if (is_string($value)) $value = trim($value);
+    if ($value === '' || $value === 0 || $value === '0') return null;
+
+    if (is_numeric($value)) {
+        $id = (int)$value;
+        if ($id > 0) {
+            $stmt = $pdo->prepare('SELECT id FROM divisions WHERE id = ? AND company_id = ? LIMIT 1');
+            $stmt->execute(array($id, (int)$companyKeyValue));
+            if ($stmt->fetch()) return $id;
+        }
     }
-    $id = (int)$value;
-    if ($id < 0) {
-        throw new InvalidArgumentException('Divisi tidak valid', 422);
+
+    $name = trim((string)$value);
+    if ($name !== '') {
+        $stmt = $pdo->prepare('SELECT id FROM divisions WHERE company_id = ? AND LOWER(name) = LOWER(?) LIMIT 1');
+        $stmt->execute(array((int)$companyKeyValue, $name));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) return (int)$row['id'];
     }
-    $stmt = $pdo->prepare('SELECT id FROM divisions WHERE id = ? AND company_id = ? LIMIT 1');
-    $stmt->execute(array($id, (int)$companyKeyValue));
-    if (!$stmt->fetch()) {
-        throw new InvalidArgumentException('Divisi tidak ditemukan', 422);
-    }
-    return $id;
+
+    throw new InvalidArgumentException('Divisi tidak ditemukan', 422);
 }
 
 regEnsureSchema($pdo);
@@ -331,9 +340,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $params = array($companyKeyValue);
 
     $divisionId = isset($_GET['division_id']) ? (int)$_GET['division_id'] : 0;
+    $divisionName = isset($_GET['divisi']) ? trim((string)$_GET['divisi'])
+        : (isset($_GET['division']) ? trim((string)$_GET['division']) : '');
     if ($divisionId > 0) {
         $sql .= ' AND cr.division_id = ?';
         $params[] = $divisionId;
+    } elseif ($divisionName !== '' && strtolower($divisionName) !== 'semua divisi') {
+        $sql .= ' AND LOWER(dv.name) = LOWER(?)';
+        $params[] = $divisionName;
     }
 
     $category = isset($_GET['category']) ? trim((string)$_GET['category']) : '';
