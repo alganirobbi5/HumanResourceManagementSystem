@@ -50,6 +50,38 @@ function employeesExtraMap($row)
     return $extra;
 }
 
+function employeesEffectivePosition(array $row, $isLeader)
+{
+    $position = isset($row['position_name']) ? trim((string)$row['position_name']) : '';
+    $designation = '';
+    if (isset($row['designation_title']) && trim((string)$row['designation_title']) !== '') {
+        $designation = trim((string)$row['designation_title']);
+    } elseif (isset($row['designation_name']) && trim((string)$row['designation_name']) !== '') {
+        $designation = trim((string)$row['designation_name']);
+    }
+
+    $positionLower = strtolower($position);
+    $designationLower = strtolower($designation);
+
+    if ($isLeader) {
+        if ($position === '' || $positionLower === 'employee') {
+            $position = 'Leader';
+        }
+        if ($designation === '' || $designationLower === 'employee') {
+            $designation = 'Leader';
+        }
+    } else {
+        if ($position === '') {
+            $position = 'Employee';
+        }
+        if ($designation === '') {
+            $designation = 'Employee';
+        }
+    }
+
+    return array($position, $designation);
+}
+
 function employeesMapRow($row)
 {
     $isLeader = (int)$row['is_leader'] === 1;
@@ -61,6 +93,7 @@ function employeesMapRow($row)
     } else {
         $role = 'employee';
     }
+    list($effectivePosition, $effectiveDesignation) = employeesEffectivePosition($row, $isLeader);
     $mapped = array(
         'user_id' => $row['user_id'] !== null ? (int)$row['user_id'] : null,
         'employee_id' => (int)$row['employee_id'],
@@ -81,10 +114,15 @@ function employeesMapRow($row)
         'department_id' => (int)$row['department_id'],
         'department_name' => (string)$row['department_name'],
         'designation_id' => (int)$row['designation_id'],
-        'designation_name' => (string)$row['designation_name'],
+        'designation_name' => $effectiveDesignation,
+        'designation_title' => $effectiveDesignation,
+        'position_name' => $effectivePosition,
         'is_active' => (int)$row['is_active']
     );
-    return array_merge($mapped, employeesExtraMap($row));
+    $extra = employeesExtraMap($row);
+    $extra['position_name'] = $effectivePosition;
+    $extra['designation_title'] = $effectiveDesignation;
+    return array_merge($mapped, $extra);
 }
 
 function employeesFetchRow($db, $employeeId, $companyId)
@@ -210,6 +248,36 @@ if ($isUpdate) {
     if (!$payload) {
         Json::error('Tidak ada data yang diubah', 400);
     }
+
+    $positionTouched = array_key_exists('position_name', $payload);
+    $designationTouched = array_key_exists('designation_id', $payload);
+    $positionEmpty = $positionTouched && trim((string)$payload['position_name']) === '';
+    $designationEmpty = $designationTouched && (trim((string)$payload['designation_id']) === '' || trim((string)$payload['designation_id']) === '0');
+    if ($positionEmpty || $designationEmpty) {
+        $isActiveLeader = false;
+        $leaderStmt = $db->getPdo()->prepare(
+            'SELECT 1 FROM leave_leaders ll
+             LEFT JOIN users u ON u.id = ll.user_id
+             WHERE COALESCE(ll.employee_id, u.employee_id) = ? LIMIT 1'
+        );
+        $leaderStmt->execute(array((int)$employeeId));
+        $isActiveLeader = (bool)$leaderStmt->fetchColumn();
+        $defaultRoleName = $isActiveLeader ? 'Leader' : 'Employee';
+        if ($positionEmpty) {
+            $payload['position_name'] = $defaultRoleName;
+        }
+        if ($designationEmpty) {
+            $defaultDesignationId = null;
+            foreach ($master->designations($companyId) as $designationRow) {
+                if (strtolower(trim((string)$designationRow['title'])) === strtolower($defaultRoleName)) {
+                    $defaultDesignationId = (int)$designationRow['id'];
+                    break;
+                }
+            }
+            $payload['designation_id'] = $defaultDesignationId !== null ? $defaultDesignationId : null;
+        }
+    }
+
     try {
         $service = new EmployeeAccountService();
         $service->update($employeeId, $payload);
@@ -370,6 +438,19 @@ if ($method === 'POST') {
             $firstName = (isset($data['full_name']) ? $data['full_name'] : '');
         }
         $lastName = $lastName === '' ? (isset($data['full_name']) ? (string)$data['full_name'] : '') : $lastName;
+        $positionName = isset($data['position_name']) ? trim((string)$data['position_name']) : '';
+        $designationInput = isset($data['designation_id']) ? $data['designation_id'] : (isset($data['designation']) ? $data['designation'] : null);
+        $designationEmpty = $designationInput === null || trim((string)$designationInput) === '' || trim((string)$designationInput) === '0';
+        if ($positionName === '' && $designationEmpty) {
+            $positionName = 'Employee';
+            foreach ($master->designations($companyId) as $designationRow) {
+                if (strtolower(trim((string)$designationRow['title'])) === 'employee') {
+                    $designationInput = (int)$designationRow['id'];
+                    $designationEmpty = false;
+                    break;
+                }
+            }
+        }
         $service = new EmployeeAccountService();
         $employeeId = $service->create(array(
             'first_name' => $firstName,
@@ -381,9 +462,9 @@ if ($method === 'POST') {
             'phone' => isset($data['mobile_no']) ? $data['mobile_no'] : (isset($data['phone']) ? $data['phone'] : ''),
             'gender' => isset($data['gender']) ? $data['gender'] : 'Male',
             'department_id' => isset($data['department_id']) ? $data['department_id'] : (isset($data['department']) ? $data['department'] : null),
-            'designation_id' => isset($data['designation_id']) ? $data['designation_id'] : (isset($data['designation']) ? $data['designation'] : null),
+            'designation_id' => $designationInput,
             'division_id' => isset($data['division_id']) ? $data['division_id'] : null,
-            'position_name' => isset($data['position_name']) ? $data['position_name'] : null,
+            'position_name' => $positionName !== '' ? $positionName : (isset($data['position_name']) ? $data['position_name'] : null),
             'nik' => isset($data['nik']) ? $data['nik'] : null,
             'birth_place' => isset($data['birth_place']) ? $data['birth_place'] : null,
             'birth_date' => isset($data['birth_date']) ? $data['birth_date'] : null,

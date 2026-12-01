@@ -135,6 +135,48 @@ class LeaveLeaderService
         }
         $this->pdo->prepare('INSERT INTO leave_leaders (' . $columns . ') VALUES (' .
             implode(', ', array_fill(0, count($values), '?')) . ')')->execute($values);
+
+        $employeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+        if ($employeeId > 0) {
+            $current = $this->pdo->prepare('SELECT position_name, designation_id FROM employees WHERE id = ? LIMIT 1');
+            $current->execute(array($employeeId));
+            $emp = $current->fetch(PDO::FETCH_ASSOC);
+            if ($emp) {
+                $position = trim((string)$emp['position_name']);
+                if ($position === '' || strtolower($position) === 'employee') {
+                    $leaderDesignationId = null;
+                    try {
+                        $designationTable = $this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()
+                            ? 'employee_designations'
+                            : ($this->pdo->query("SHOW TABLES LIKE 'designations'")->fetchColumn() ? 'designations' : '');
+                        $designationColumn = $designationTable === 'employee_designations' ? 'title' : 'name';
+                        if ($designationTable !== '') {
+                            $dg = $this->pdo->prepare(
+                                'SELECT id FROM ' . $designationTable . ' WHERE LOWER(' . $designationColumn . ') = LOWER(?)'
+                                . ($companyId !== null ? ' AND company_id = ?' : '') . ' LIMIT 1'
+                            );
+                            $dgParams = array('Leader');
+                            if ($companyId !== null) {
+                                $dgParams[] = (int)$companyId;
+                            }
+                            $dg->execute($dgParams);
+                            $leaderDesignationId = $dg->fetchColumn();
+                        }
+                    } catch (PDOException $e) {
+                        $leaderDesignationId = null;
+                    }
+                    $sets = array('position_name = ?');
+                    $params = array('Leader');
+                    if ($leaderDesignationId !== false && $leaderDesignationId !== null) {
+                        $sets[] = 'designation_id = ?';
+                        $params[] = (int)$leaderDesignationId;
+                    }
+                    $params[] = $employeeId;
+                    $this->pdo->prepare('UPDATE employees SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($params);
+                }
+            }
+        }
+
         return $this->leaderRow($targetUserId, $companyId);
     }
 
@@ -220,6 +262,53 @@ class LeaveLeaderService
             throw new RuntimeException(self::PENDING_REQUESTS_MESSAGE, 409);
         }
         $this->pdo->prepare('DELETE FROM leave_leaders WHERE id = ?')->execute(array((int)$row['id']));
+
+        $employeeId = isset($row['employee_id']) ? (int)$row['employee_id'] : 0;
+        if ($employeeId <= 0) {
+            $stmtEmp = $this->pdo->prepare('SELECT employee_id FROM users WHERE id = ? LIMIT 1');
+            $stmtEmp->execute(array((int)$row['user_id']));
+            $employeeId = (int)$stmtEmp->fetchColumn();
+        }
+        if ($employeeId > 0) {
+            $empStmt = $this->pdo->prepare('SELECT position_name, designation_id FROM employees WHERE id = ? LIMIT 1');
+            $empStmt->execute(array($employeeId));
+            $emp = $empStmt->fetch(PDO::FETCH_ASSOC);
+            if ($emp && strtolower(trim((string)$emp['position_name'])) === 'leader') {
+                $employeeDesignationId = null;
+                try {
+                    $designationTable = $this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()
+                        ? 'employee_designations'
+                        : ($this->pdo->query("SHOW TABLES LIKE 'designations'")->fetchColumn() ? 'designations' : '');
+                    $designationColumn = $designationTable === 'employee_designations' ? 'title' : 'name';
+                    if ($designationTable !== '') {
+                        $companyIdRow = $this->pdo->prepare('SELECT company_id FROM employees WHERE id = ? LIMIT 1');
+                        $companyIdRow->execute(array($employeeId));
+                        $empCompanyId = $companyIdRow->fetchColumn();
+                        $dg = $this->pdo->prepare(
+                            'SELECT id FROM ' . $designationTable . ' WHERE LOWER(' . $designationColumn . ') = LOWER(?)'
+                            . ($empCompanyId !== null ? ' AND company_id = ?' : '') . ' LIMIT 1'
+                        );
+                        $dgParams = array('Employee');
+                        if ($empCompanyId !== null) {
+                            $dgParams[] = (int)$empCompanyId;
+                        }
+                        $dg->execute($dgParams);
+                        $employeeDesignationId = $dg->fetchColumn();
+                    }
+                } catch (PDOException $e) {
+                    $employeeDesignationId = null;
+                }
+                $sets = array('position_name = ?');
+                $params = array('Employee');
+                if ($employeeDesignationId !== false && $employeeDesignationId !== null) {
+                    $sets[] = 'designation_id = ?';
+                    $params[] = (int)$employeeDesignationId;
+                }
+                $params[] = $employeeId;
+                $this->pdo->prepare('UPDATE employees SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($params);
+            }
+        }
+
         return true;
     }
 

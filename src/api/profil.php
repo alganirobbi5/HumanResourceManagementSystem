@@ -15,6 +15,34 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/EmployeeLeaveQuotaService.php';
 
+function profilApplyEffectivePosition(array &$profil)
+{
+    $isLeader = isset($profil['is_leader']) && (int)$profil['is_leader'] === 1;
+    $position = isset($profil['position_name']) ? trim((string)$profil['position_name']) : '';
+    $designation = isset($profil['designation_title']) ? trim((string)$profil['designation_title']) : '';
+    $positionLower = strtolower($position);
+    $designationLower = strtolower($designation);
+    if ($isLeader) {
+        if ($position === '' || $positionLower === 'employee') {
+            $position = 'Leader';
+        }
+        if ($designation === '' || $designationLower === 'employee') {
+            $designation = 'Leader';
+        }
+    } else {
+        if ($position === '') {
+            $position = 'Employee';
+        }
+        if ($designation === '') {
+            $designation = 'Employee';
+        }
+    }
+    $profil['position_name'] = $position;
+    $profil['designation_title'] = $designation;
+    $profil['designation_name'] = $designation;
+    $profil['jabatan'] = $position !== '' ? $position : $designation;
+}
+
 $user = Auth::requireApi();
 $isHr = (isset($user['role']) && $user['role'] === 'hr');
 $employee_id_from_client = isset($_GET['employee_id']) ? $_GET['employee_id'] : null;
@@ -114,12 +142,14 @@ if (!$isHr) {
                                   e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
                                   e.status, u.avatar,
-                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title
+                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title,
+                                  CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id
                            LEFT JOIN divisions dv ON dv.id = e.division_id
                            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                           LEFT JOIN leave_leaders ll ON ll.user_id = u.id
                            WHERE u.employee_id = ? LIMIT 1");
     $stmt->execute([$my_employee_id]);
     $profil = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -128,6 +158,7 @@ if (!$isHr) {
         Json::error('Profil tidak ditemukan', 404);
     }
 
+    profilApplyEffectivePosition($profil);
     $profil['nama_lengkap'] = trim($profil['first_name'] . ' ' . $profil['last_name']);
     $profil['phone'] = (string)(isset($profil['phone']) ? $profil['phone'] : '');
 
@@ -165,12 +196,14 @@ if ($isHr && $employee_id_from_client) {
                                   e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
                                   e.status, u.avatar,
-                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title
+                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title,
+                                  CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id
                            LEFT JOIN divisions dv ON dv.id = e.division_id
                            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                           LEFT JOIN leave_leaders ll ON ll.user_id = u.id
                            WHERE u.employee_id = ? LIMIT 1");
     $stmt->execute([$target_employee_id]);
     $profil = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -184,6 +217,7 @@ if ($isHr && $employee_id_from_client) {
         exit;
     }
 
+    profilApplyEffectivePosition($profil);
     $profil['nama_lengkap'] = trim($profil['first_name'] . ' ' . $profil['last_name']);
     $profil['phone'] = (string)(isset($profil['phone']) ? $profil['phone'] : '');
 
