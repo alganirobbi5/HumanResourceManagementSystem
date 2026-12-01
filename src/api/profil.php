@@ -108,9 +108,18 @@ if (!$isHr) {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, u.avatar
-                           FROM users u 
-                           JOIN employees e ON e.id = u.employee_id 
+    $stmt = $pdo->prepare("SELECT u.username, u.role, e.id, e.first_name, e.last_name, e.email, e.mobile_no AS phone,
+                                  e.user_name, e.nik, e.division_id, e.department_id, e.designation_id, e.position_name,
+                                  e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
+                                  e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
+                                  e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
+                                  e.status, u.avatar,
+                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title
+                           FROM users u
+                           JOIN employees e ON e.id = u.employee_id
+                           LEFT JOIN departments d ON d.id = e.department_id
+                           LEFT JOIN divisions dv ON dv.id = e.division_id
+                           LEFT JOIN employee_designations dg ON dg.id = e.designation_id
                            WHERE u.employee_id = ? LIMIT 1");
     $stmt->execute([$my_employee_id]);
     $profil = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -150,9 +159,18 @@ if ($isHr && $employee_id_from_client) {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $stmt = $pdo->prepare("SELECT u.username, u.role, e.first_name, e.last_name, e.email, e.mobile_no AS phone, u.avatar
-                           FROM users u 
-                           JOIN employees e ON e.id = u.employee_id 
+    $stmt = $pdo->prepare("SELECT u.username, u.role, e.id, e.first_name, e.last_name, e.email, e.mobile_no AS phone,
+                                  e.user_name, e.nik, e.division_id, e.department_id, e.designation_id, e.position_name,
+                                  e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
+                                  e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
+                                  e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
+                                  e.status, u.avatar,
+                                  d.name AS department_name, dv.name AS division_name, dg.title AS designation_title
+                           FROM users u
+                           JOIN employees e ON e.id = u.employee_id
+                           LEFT JOIN departments d ON d.id = e.department_id
+                           LEFT JOIN divisions dv ON dv.id = e.division_id
+                           LEFT JOIN employee_designations dg ON dg.id = e.designation_id
                            WHERE u.employee_id = ? LIMIT 1");
     $stmt->execute([$target_employee_id]);
     $profil = $stmt->fetch(PDO::FETCH_ASSOC);

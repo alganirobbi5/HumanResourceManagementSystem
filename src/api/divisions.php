@@ -1,0 +1,131 @@
+<?php
+
+header("Access-Control-Allow-Origin: *");
+header("Content-Type: application/json; charset=UTF-8");
+header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Authorization");
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+require_once __DIR__ . '/../common/Auth.php';
+require_once __DIR__ . '/../common/Json.php';
+require_once __DIR__ . '/../common/DBConnection.php';
+require_once __DIR__ . '/../service/CompanyMasterService.php';
+
+$user = Auth::requireApi();
+$method = $_SERVER['REQUEST_METHOD'];
+$companyId = Auth::companyId();
+$master = new CompanyMasterService(DBConnection::pdo());
+
+function divisionsMapRow(array $row)
+{
+    return array(
+        'id' => (int)$row['id'],
+        'company_id' => isset($row['company_id']) && $row['company_id'] !== null ? (int)$row['company_id'] : null,
+        'name' => (string)$row['name'],
+        'division_name' => (string)$row['name'],
+        'description' => isset($row['description']) ? (string)$row['description'] : '',
+        'status' => isset($row['status']) ? (int)$row['status'] : 1,
+        'employee_count' => isset($row['employee_count']) ? (int)$row['employee_count'] : 0
+    );
+}
+
+function divisionsDetail($pdo, $id, $companyId)
+{
+    $sql = 'SELECT d.*, (SELECT COUNT(*) FROM employees e WHERE e.division_id = d.id) AS employee_count
+            FROM divisions d WHERE d.id = ?';
+    $params = array((int)$id);
+    if ($companyId !== null) {
+        $sql .= ' AND d.company_id = ?';
+        $params[] = (int)$companyId;
+    }
+    $row = $pdo->selectOne($sql . ' LIMIT 1', $params);
+    return $row ? divisionsMapRow($row) : null;
+}
+
+$pdo = new DBConnection();
+
+if ($method === 'GET') {
+    $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+    if (empty($_GET['id']) && isset($_GET['division_id'])) {
+        $id = (int)$_GET['division_id'];
+    }
+    if ($id > 0) {
+        $row = divisionsDetail($pdo, $id, $companyId);
+        if (!$row) {
+            Json::error('Divisi tidak ditemukan', 404);
+        }
+        Json::ok('OK', array('data' => $row, 'division' => $row));
+    }
+
+    $rows = array();
+    foreach ($master->divisions($companyId) as $row) {
+        $rows[] = divisionsMapRow($row);
+    }
+    Json::ok('OK', array('data' => $rows, 'divisions' => $rows));
+}
+
+if ($method === 'POST') {
+    Auth::requireApiHr();
+    $data = Json::readRequest();
+    $action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
+    if ($action === '') {
+        $action = isset($data['_method']) ? strtolower(trim((string)$data['_method'])) : 'create';
+    }
+    if ($action === 'delete' && isset($data['_method'])) {
+        $action = 'delete';
+    }
+    $id = 0;
+    foreach (array('id', 'division_id') as $key) {
+        if (!empty($data[$key])) {
+            $id = (int)$data[$key];
+            break;
+        }
+    }
+    $name = isset($data['name']) ? $data['name']
+        : (isset($data['division_name']) ? $data['division_name'] : '');
+    $description = isset($data['description']) ? $data['description'] : null;
+
+    try {
+        if ($action === 'create') {
+            $newId = $master->addDivision($companyId, $name, $description);
+            Json::out(array(
+                'success' => true,
+                'message' => 'Divisi berhasil ditambahkan',
+                'data' => divisionsDetail($pdo, $newId, $companyId)
+            ), 201);
+        }
+        if ($action === 'update' || $action === 'put' || $action === 'patch') {
+            if ($id <= 0) {
+                Json::error('id divisi wajib diisi', 422);
+            }
+            $master->updateDivision(
+                $id,
+                $companyId,
+                array_key_exists('name', $data) || array_key_exists('division_name', $data) ? $name : null,
+                $description,
+                array_key_exists('description', $data)
+            );
+            Json::ok('Divisi berhasil diperbarui', array('data' => divisionsDetail($pdo, $id, $companyId)));
+        }
+        if ($action === 'delete') {
+            if ($id <= 0) {
+                Json::error('id divisi wajib diisi', 422);
+            }
+            $master->deleteDivision($id, $companyId);
+            Json::ok('Divisi berhasil dihapus', array('data' => array('id' => $id)));
+        }
+        Json::error('Aksi tidak dikenal', 400);
+    } catch (InvalidArgumentException $e) {
+        Json::error($e->getMessage(), (int)$e->getCode() === 404 ? 404 : 422);
+    } catch (RuntimeException $e) {
+        Json::error($e->getMessage(), (int)$e->getCode() === 409 ? 409 : 500);
+    } catch (PDOException $e) {
+        Json::error('Gagal memproses divisi', 500);
+    }
+}
+
+Json::error('Method tidak diizinkan', 405);

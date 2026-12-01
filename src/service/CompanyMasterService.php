@@ -34,6 +34,21 @@ class CompanyMasterService
             }
             $this->pdo->exec('UPDATE ' . $table . ' SET company_id = 1 WHERE company_id IS NULL');
         }
+
+        if (!$this->hasTable('divisions')) {
+            $this->pdo->exec('CREATE TABLE IF NOT EXISTS divisions (
+                id INT(11) NOT NULL AUTO_INCREMENT,
+                company_id INT(11) NOT NULL,
+                name VARCHAR(100) NOT NULL,
+                description TEXT NULL,
+                status TINYINT(1) NOT NULL DEFAULT 1,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (id),
+                UNIQUE KEY uq_divisions_company_name (company_id, name),
+                KEY idx_divisions_company (company_id, status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+        }
     }
 
     private function companyValue($companyId)
@@ -104,7 +119,7 @@ class CompanyMasterService
         return $stmt->fetch() !== false;
     }
 
-    private function designationTable()
+    public function designationTable()
     {
         return $this->hasTable('employee_designations') ? 'employee_designations' : 'designations';
     }
@@ -330,6 +345,189 @@ class CompanyMasterService
         $table = $this->designationTable();
         $column = $table === 'designations' ? 'name' : 'title';
         return $this->addMaster($table, $column, $companyId, $title, 'created_by', $createdBy);
+    }
+
+    public function divisions($companyId)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null) {
+            $stmt = $this->pdo->query(
+                'SELECT id, company_id, name, description, status FROM divisions
+                 WHERE status = 1 ORDER BY name, id'
+            );
+        } else {
+            $stmt = $this->pdo->prepare(
+                'SELECT id, company_id, name, description, status FROM divisions
+                 WHERE status = 1 AND company_id = ? ORDER BY name, id'
+            );
+            $stmt->execute(array((int)$companyId));
+        }
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function addDivision($companyId, $name, $description = null)
+    {
+        $companyId = $this->companyValue($companyId);
+        $name = trim((string)$name);
+        if ($companyId === null) {
+            throw new InvalidArgumentException('company_id tidak tersedia');
+        }
+        if ($name === '' || (function_exists('mb_strlen') ? mb_strlen($name) > 100 : strlen($name) > 100)) {
+            throw new InvalidArgumentException('Nama divisi wajib diisi (maksimal 100 karakter)');
+        }
+        $duplicate = $this->pdo->prepare(
+            'SELECT id FROM divisions WHERE company_id = ? AND name = ? LIMIT 1'
+        );
+        $duplicate->execute(array((int)$companyId, $name));
+        if ($duplicate->fetch()) {
+            throw new RuntimeException('Divisi sudah terdaftar', 409);
+        }
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO divisions (company_id, name, description, status) VALUES (?, ?, ?, 1)'
+        );
+        $stmt->execute(array((int)$companyId, $name, $description !== null && trim((string)$description) !== ''
+            ? trim((string)$description) : null));
+        return (int)$this->pdo->lastInsertId();
+    }
+
+    private function assertMasterNameAvailable($table, $column, $companyId, $value, $exceptId)
+    {
+        $value = trim((string)$value);
+        if ($value === '' || strlen($value) > 30) {
+            throw new InvalidArgumentException($column . ' wajib diisi (maksimal 30 karakter)');
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT id FROM ' . $table . '
+             WHERE company_id = ? AND status = 1 AND LOWER(' . $column . ') = LOWER(?) AND id <> ? LIMIT 1'
+        );
+        $stmt->execute(array((int)$companyId, $value, (int)$exceptId));
+        if ($stmt->fetch()) {
+            throw new RuntimeException('Data sudah terdaftar', 409);
+        }
+        return $value;
+    }
+
+    private function masterAuditColumns($table, $column, $value, $companyId, $id, $creatorColumn, $creator)
+    {
+        $sets = array($column . ' = ?');
+        $params = array($value);
+        if ($creatorColumn !== null && $this->hasColumn($table, $creatorColumn) && $creator !== null) {
+            $sets[] = $creatorColumn . ' = ?';
+            $params[] = mb_substr(trim((string)$creator), 0, 30);
+        }
+        if ($this->hasColumn($table, 'modified_date')) {
+            $sets[] = 'modified_date = NOW()';
+        }
+        $params[] = (int)$id;
+        $params[] = (int)$companyId;
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . $table . ' SET ' . implode(', ', $sets) . ' WHERE id = ? AND company_id = ?'
+        );
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateMaster($table, $column, $id, $companyId, $value, $creatorColumn = null, $creator = null)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null || !in_array($table, array('departments', 'employee_designations', 'designations'), true)) {
+            throw new InvalidArgumentException('Data master tidak valid');
+        }
+        $stmt = $this->pdo->prepare('SELECT id FROM ' . $table . ' WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+        $stmt->execute(array((int)$id, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Data master tidak ditemukan', 404);
+        }
+        $value = $this->assertMasterNameAvailable($table, $column, $companyId, $value, $id);
+        return $this->masterAuditColumns($table, $column, $value, $companyId, $id, $creatorColumn, $creator);
+    }
+
+    public function deleteMaster($table, $id, $companyId, $creatorColumn = null, $creator = null)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null || !in_array($table, array('departments', 'employee_designations', 'designations'), true)) {
+            throw new InvalidArgumentException('Data master tidak valid');
+        }
+        $stmt = $this->pdo->prepare('SELECT id FROM ' . $table . ' WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+        $stmt->execute(array((int)$id, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Data master tidak ditemukan', 404);
+        }
+        $sets = array('status = 0');
+        $params = array();
+        if ($creatorColumn !== null && $this->hasColumn($table, $creatorColumn) && $creator !== null) {
+            $sets[] = $creatorColumn . ' = ?';
+            $params[] = mb_substr(trim((string)$creator), 0, 30);
+        }
+        if ($this->hasColumn($table, 'modified_date')) {
+            $sets[] = 'modified_date = NOW()';
+        }
+        $params[] = (int)$id;
+        $params[] = (int)$companyId;
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . $table . ' SET ' . implode(', ', $sets) . ' WHERE id = ? AND company_id = ?'
+        );
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateDivision($id, $companyId, $name, $description = null, $hasDescription = false)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null) {
+            throw new InvalidArgumentException('company_id tidak tersedia');
+        }
+        $stmt = $this->pdo->prepare('SELECT id FROM divisions WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+        $stmt->execute(array((int)$id, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Divisi tidak ditemukan', 404);
+        }
+        $sets = array();
+        $params = array();
+        if ($name !== null) {
+            $name = trim((string)$name);
+            if ($name === '' || (function_exists('mb_strlen') ? mb_strlen($name) > 100 : strlen($name) > 100)) {
+                throw new InvalidArgumentException('Nama divisi wajib diisi (maksimal 100 karakter)');
+            }
+            $duplicate = $this->pdo->prepare(
+                'SELECT id FROM divisions WHERE company_id = ? AND name = ? AND id <> ? LIMIT 1'
+            );
+            $duplicate->execute(array((int)$companyId, $name, (int)$id));
+            if ($duplicate->fetch()) {
+                throw new RuntimeException('Divisi sudah terdaftar', 409);
+            }
+            $sets[] = 'name = ?';
+            $params[] = $name;
+        }
+        if ($hasDescription) {
+            $sets[] = 'description = ?';
+            $params[] = $description !== null && trim((string)$description) !== '' ? trim((string)$description) : null;
+        }
+        if (!$sets) {
+            throw new InvalidArgumentException('Tidak ada data yang diubah');
+        }
+        $sets[] = 'updated_at = NOW()';
+        $params[] = (int)$id;
+        $params[] = (int)$companyId;
+        $stmt = $this->pdo->prepare('UPDATE divisions SET ' . implode(', ', $sets) . ' WHERE id = ? AND company_id = ?');
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function deleteDivision($id, $companyId)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null) {
+            throw new InvalidArgumentException('company_id tidak tersedia');
+        }
+        $stmt = $this->pdo->prepare('SELECT id FROM divisions WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+        $stmt->execute(array((int)$id, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Divisi tidak ditemukan', 404);
+        }
+        $this->pdo->prepare('UPDATE divisions SET status = 0, updated_at = NOW() WHERE id = ? AND company_id = ?')
+            ->execute(array((int)$id, (int)$companyId));
+        return true;
     }
 
     public function firstDepartment($companyId)

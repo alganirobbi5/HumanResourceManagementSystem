@@ -61,6 +61,74 @@ class EmployeeAccountService
         return (int)$id;
     }
 
+    private function employeeExtraFields()
+    {
+        return array(
+            'division_id' => array('column' => 'division_id', 'max' => 0, 'type' => 'id'),
+            'position_name' => array('column' => 'position_name', 'max' => 100, 'type' => 'text'),
+            'nik' => array('column' => 'nik', 'max' => 50, 'type' => 'text'),
+            'birth_place' => array('column' => 'birth_place', 'max' => 100, 'type' => 'text'),
+            'birth_date' => array('column' => 'birth_date', 'max' => 0, 'type' => 'date'),
+            'address' => array('column' => 'address', 'max' => 0, 'type' => 'text'),
+            'employment_status' => array('column' => 'employment_status', 'max' => 50, 'type' => 'text'),
+            'join_date' => array('column' => 'join_date', 'max' => 0, 'type' => 'date'),
+            'ktp_number' => array('column' => 'ktp_number', 'max' => 30, 'type' => 'text'),
+            'npwp_number' => array('column' => 'npwp_number', 'max' => 30, 'type' => 'text'),
+            'bpjs_kesehatan' => array('column' => 'bpjs_kesehatan', 'max' => 30, 'type' => 'text'),
+            'bpjs_ketenagakerjaan' => array('column' => 'bpjs_ketenagakerjaan', 'max' => 30, 'type' => 'text'),
+            'bank_name' => array('column' => 'bank_name', 'max' => 60, 'type' => 'text'),
+            'bank_account' => array('column' => 'bank_account', 'max' => 50, 'type' => 'text'),
+            'emergency_contact_name' => array('column' => 'emergency_contact_name', 'max' => 100, 'type' => 'text'),
+            'emergency_contact_phone' => array('column' => 'emergency_contact_phone', 'max' => 25, 'type' => 'text')
+        );
+    }
+
+    private function normalizeEmployeeExtra($key, $definition, $value, $companyId)
+    {
+        if ($definition['type'] === 'id') {
+            $id = $this->normalizeMasterId($value);
+            if ($id !== null && !$this->masterRow('divisions', $id, $companyId)) {
+                throw new InvalidArgumentException($key . ' tidak ditemukan pada perusahaan ini', 422);
+            }
+            return $id;
+        }
+        if ($value === null) {
+            return null;
+        }
+        $value = trim((string)$value);
+        if ($value === '') {
+            return null;
+        }
+        if ($definition['type'] === 'date') {
+            $date = DateTime::createFromFormat('!Y-m-d', $value);
+            if (!$date || $date->format('Y-m-d') !== $value) {
+                throw new InvalidArgumentException($key . ' harus berformat Y-m-d', 422);
+            }
+            return $value;
+        }
+        if ($definition['max'] > 0 && (function_exists('mb_strlen') ? mb_strlen($value) > $definition['max'] : strlen($value) > $definition['max'])) {
+            throw new InvalidArgumentException($key . ' maksimal ' . $definition['max'] . ' karakter', 422);
+        }
+        return $value;
+    }
+
+    private function extraEmployeeValues(array $data, $companyId)
+    {
+        $values = array();
+        foreach ($this->employeeExtraFields() as $key => $definition) {
+            if (!array_key_exists($key, $data) || !$this->hasColumn('employees', $definition['column'])) {
+                continue;
+            }
+            $values[$definition['column']] = $this->normalizeEmployeeExtra(
+                $key,
+                $definition,
+                $data[$key],
+                $companyId
+            );
+        }
+        return $values;
+    }
+
     private function employeeByUsername($username)
     {
         $stmt = $this->pdo->prepare('SELECT id FROM employees WHERE user_name = ? LIMIT 1');
@@ -196,6 +264,7 @@ class EmployeeAccountService
             throw new InvalidArgumentException('designation_id tidak ditemukan pada perusahaan ini');
         }
         $designationValue = $this->storageMasterValue('designation_id', $designationId);
+        $extraValues = $this->extraEmployeeValues($data, $companyId);
         if (!ctype_digit($status) || !in_array((int)$status, array(0, 1), true)) {
             throw new InvalidArgumentException('status harus 0 atau 1');
         }
@@ -207,6 +276,10 @@ class EmployeeAccountService
             'email', 'department_id', 'designation_id', $phoneColumn, 'status');
         $values = array($firstName, $lastName, $username, $password, $gender,
             $email, $departmentValue, $designationValue, $mobileNo, (int)$status);
+        foreach ($extraValues as $column => $value) {
+            $columns[] = $column;
+            $values[] = $value;
+        }
         if ($this->hasColumn('employees', 'create_by')) {
             $columns[] = 'create_by';
             $values[] = $createBy;
@@ -420,6 +493,10 @@ class EmployeeAccountService
                 throw new InvalidArgumentException($field . ' tidak ditemukan pada perusahaan ini', 422);
             }
             $employeeChanges[$field] = $id;
+        }
+
+        foreach ($this->extraEmployeeValues($data, $companyId) as $field => $value) {
+            $employeeChanges[$field] = $value;
         }
 
         $this->pdo->beginTransaction();

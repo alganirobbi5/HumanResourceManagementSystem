@@ -420,14 +420,50 @@ try {
         }
         $initialPipeline = $pipeline !== '' ? $pipeline : 'submitted';
 
+        $letterNumber = isset($body['letter_number']) ? trim((string)$body['letter_number']) : '';
+        $effectiveDate = isset($body['effective_date']) ? trim((string)$body['effective_date']) : '';
+        $targetEmployeeId = isset($body['target_employee_id']) ? (int)$body['target_employee_id'] : 0;
+
+        if ($effectiveDate !== '') {
+            $parsedDate = DateTime::createFromFormat('!Y-m-d', $effectiveDate);
+            if (!$parsedDate || $parsedDate->format('Y-m-d') !== $effectiveDate) {
+                Json::error('effective_date harus berformat Y-m-d', 422);
+            }
+        }
+        if ($targetEmployeeId > 0) {
+            $targetSql = 'SELECT id FROM employees WHERE id = ?';
+            $targetParams = array($targetEmployeeId);
+            if ($companyId !== null) {
+                $targetSql .= ' AND company_id = ?';
+                $targetParams[] = (int)$companyId;
+            }
+            $targetStmt = $pdo->prepare($targetSql . ' LIMIT 1');
+            $targetStmt->execute($targetParams);
+            if (!$targetStmt->fetch()) {
+                Json::error('target_employee_id tidak ditemukan pada perusahaan ini', 422);
+            }
+        }
+
         $pdo->beginTransaction();
         $number = ticketGenerateNumber($pdo);
         $stmt = $pdo->prepare(
             'INSERT INTO hr_tickets
-             (ticket_number, company_id, employee_id, user_id, request_type, reason, pipeline_status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())'
+             (ticket_number, company_id, employee_id, user_id, request_type, reason, pipeline_status,
+              letter_number, effective_date, target_employee_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())'
         );
-        $stmt->execute(array($number, $companyId, $employeeId, $userId, mb_substr($requestType, 0, 80), $reason, $initialPipeline));
+        $stmt->execute(array(
+            $number,
+            $companyId,
+            $employeeId,
+            $userId,
+            mb_substr($requestType, 0, 80),
+            $reason,
+            $initialPipeline,
+            $letterNumber !== '' ? mb_substr($letterNumber, 0, 80) : null,
+            $effectiveDate !== '' ? $effectiveDate : null,
+            $targetEmployeeId > 0 ? $targetEmployeeId : null
+        ));
         $ticketId = (int)$pdo->lastInsertId();
         $msg = $pdo->prepare(
             'INSERT INTO hr_ticket_messages
@@ -454,6 +490,9 @@ try {
             'ticket_id' => $ticketId,
             'ticket_number' => $number,
             'pipeline_status' => $initialPipeline,
+            'letter_number' => $letterNumber !== '' ? $letterNumber : null,
+            'effective_date' => $effectiveDate !== '' ? $effectiveDate : null,
+            'target_employee_id' => $targetEmployeeId > 0 ? $targetEmployeeId : null,
             'attachment_name' => $attachment ? $attachment['name'] : null,
             'attachment_path' => $attachment ? $attachment['path'] : null,
             'attachment_url' => $attachment ? ticketUrl($attachment['path']) : null,
