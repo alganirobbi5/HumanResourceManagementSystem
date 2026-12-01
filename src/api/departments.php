@@ -20,10 +20,37 @@ $method = $_SERVER['REQUEST_METHOD'];
 $companyId = Auth::companyId();
 $master = new CompanyMasterService(DBConnection::pdo());
 
+function departmentsMapRow(array $row)
+{
+    return array(
+        'id' => (int)$row['id'],
+        'company_id' => isset($row['company_id']) && $row['company_id'] !== null ? (int)$row['company_id'] : null,
+        'name' => (string)$row['name'],
+        'department_name' => (string)$row['name']
+    );
+}
+
 if ($method === 'GET') {
+    $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+    if ($id > 0) {
+        $sql = 'SELECT id, company_id, name FROM departments WHERE id = ? AND status = 1';
+        $params = array($id);
+        if ($companyId !== null) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $stmt = DBConnection::pdo()->prepare($sql . ' LIMIT 1');
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            Json::error('Departemen tidak ditemukan', 404);
+        }
+        Json::ok('OK', array('data' => departmentsMapRow($row), 'department' => departmentsMapRow($row)));
+    }
+
     $data = array();
     foreach ($master->departments($companyId) as $row) {
-        $data[] = array('id' => (int)$row['id'], 'name' => (string)$row['name']);
+        $data[] = departmentsMapRow($row);
     }
     Json::ok('OK', array('data' => $data, 'departments' => $data));
 }
@@ -31,22 +58,43 @@ if ($method === 'GET') {
 if ($method === 'POST') {
     Auth::requireApiHr();
     $data = Json::readRequest();
+    $action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
     $name = isset($data['name'])
         ? $data['name']
         : (isset($data['department_name']) ? $data['department_name'] : '');
+    $id = isset($data['id']) ? (int)$data['id'] : 0;
+    $creator = isset($user['username']) ? $user['username'] : null;
+
     try {
-        $id = $master->addDepartment($companyId, $name, isset($user['username']) ? $user['username'] : null);
+        if ($action === 'update' || $action === 'edit' || $action === 'put' || $action === 'patch') {
+            if ($id <= 0) {
+                Json::error('id departemen wajib diisi', 422);
+            }
+            $master->updateMaster('departments', 'name', $id, $companyId, $name, 'modified_by', $creator);
+            Json::ok('Departemen berhasil diperbarui', array('data' => array(
+                'id' => $id, 'company_id' => $companyId, 'name' => trim((string)$name)
+            )));
+        }
+        if ($action === 'delete' || $action === 'hapus') {
+            if ($id <= 0) {
+                Json::error('id departemen wajib diisi', 422);
+            }
+            $master->deleteMaster('departments', $id, $companyId, 'modified_by', $creator);
+            Json::ok('Departemen berhasil dihapus', array('data' => array('id' => $id)));
+        }
+
+        $newId = $master->addDepartment($companyId, $name, $creator);
         Json::out(array(
             'success' => true,
             'message' => 'Departemen berhasil ditambahkan',
-            'data' => array('id' => $id, 'name' => trim((string)$name))
+            'data' => array('id' => $newId, 'company_id' => $companyId, 'name' => trim((string)$name))
         ), 201);
     } catch (InvalidArgumentException $e) {
-        Json::error($e->getMessage(), 422);
+        Json::error($e->getMessage(), (int)$e->getCode() === 404 ? 404 : 422);
     } catch (RuntimeException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 409 ? 409 : 500);
-    } catch (Exception $e) {
-        Json::error('Gagal menambahkan departemen', 500);
+    } catch (PDOException $e) {
+        Json::error('Gagal memproses departemen', 500);
     }
 }
 

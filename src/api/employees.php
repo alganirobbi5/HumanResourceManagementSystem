@@ -33,6 +33,55 @@ function employeesPathId()
     return ctype_digit($last) ? (int)$last : 0;
 }
 
+function employeesExtraMap($row)
+{
+    $fields = array(
+        'division_id', 'division_name', 'designation_title', 'position_name',
+        'birth_place', 'birth_date', 'address', 'employment_status', 'join_date',
+        'ktp_number', 'npwp_number', 'bpjs_kesehatan', 'bpjs_ketenagakerjaan',
+        'bank_name', 'bank_account', 'emergency_contact_name', 'emergency_contact_phone',
+        'nik_number', 'employee_nik'
+    );
+    $extra = array();
+    foreach ($fields as $field) {
+        $extra[$field] = array_key_exists($field, $row) && $row[$field] !== null ? $row[$field] : '';
+    }
+    $extra['division_id'] = (int)$extra['division_id'];
+    return $extra;
+}
+
+function employeesEffectivePosition(array $row, $isLeader)
+{
+    $position = isset($row['position_name']) ? trim((string)$row['position_name']) : '';
+    $designation = '';
+    if (isset($row['designation_title']) && trim((string)$row['designation_title']) !== '') {
+        $designation = trim((string)$row['designation_title']);
+    } elseif (isset($row['designation_name']) && trim((string)$row['designation_name']) !== '') {
+        $designation = trim((string)$row['designation_name']);
+    }
+
+    $positionLower = strtolower($position);
+    $designationLower = strtolower($designation);
+
+    if ($isLeader) {
+        if ($position === '' || $positionLower === 'employee') {
+            $position = 'Leader';
+        }
+        if ($designation === '' || $designationLower === 'employee') {
+            $designation = 'Leader';
+        }
+    } else {
+        if ($position === '') {
+            $position = 'Employee';
+        }
+        if ($designation === '') {
+            $designation = 'Employee';
+        }
+    }
+
+    return array($position, $designation);
+}
+
 function employeesMapRow($row)
 {
     $isLeader = (int)$row['is_leader'] === 1;
@@ -44,14 +93,15 @@ function employeesMapRow($row)
     } else {
         $role = 'employee';
     }
-    return array(
+    list($effectivePosition, $effectiveDesignation) = employeesEffectivePosition($row, $isLeader);
+    $mapped = array(
         'user_id' => $row['user_id'] !== null ? (int)$row['user_id'] : null,
         'employee_id' => (int)$row['employee_id'],
         'id' => (int)$row['employee_id'],
         'username' => (string)$row['username'],
         'full_name' => (string)$row['full_name'],
         'name' => (string)$row['full_name'],
-        'nik' => (string)$row['nik'],
+        'nik' => (string)(!empty($row['nik_number']) ? $row['nik_number'] : $row['username']),
         'email' => (string)$row['email'],
         'phone' => (string)$row['phone'],
         'no_hp' => (string)$row['phone'],
@@ -64,9 +114,15 @@ function employeesMapRow($row)
         'department_id' => (int)$row['department_id'],
         'department_name' => (string)$row['department_name'],
         'designation_id' => (int)$row['designation_id'],
-        'designation_name' => (string)$row['designation_name'],
+        'designation_name' => $effectiveDesignation,
+        'designation_title' => $effectiveDesignation,
+        'position_name' => $effectivePosition,
         'is_active' => (int)$row['is_active']
     );
+    $extra = employeesExtraMap($row);
+    $extra['position_name'] = $effectivePosition;
+    $extra['designation_title'] = $effectiveDesignation;
+    return array_merge($mapped, $extra);
 }
 
 function employeesFetchRow($db, $employeeId, $companyId)
@@ -77,14 +133,20 @@ function employeesFetchRow($db, $employeeId, $companyId)
                    e.email AS email, e.mobile_no AS phone,
                    c.company_name, c.company_code,
                    CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
-                   e.department_id, d.name AS department_name,
-                   e.designation_id, dg.title AS designation_name,
-                   COALESCE(u.is_active, e.status) AS is_active,
-                   e.first_name, e.last_name, e.user_name AS nik
-            FROM employees e
-            LEFT JOIN users u ON u.employee_id = e.id
-            LEFT JOIN departments d ON d.id = e.department_id
-            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                    e.department_id, d.name AS department_name,
+                    e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
+                    e.division_id, dv.name AS division_name,
+                    e.position_name, e.nik AS nik_number, e.user_name AS employee_nik,
+                    e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
+                    e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
+                    e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
+                    COALESCE(u.is_active, e.status) AS is_active,
+                    e.first_name, e.last_name
+             FROM employees e
+             LEFT JOIN users u ON u.employee_id = e.id
+             LEFT JOIN departments d ON d.id = e.department_id
+             LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+             LEFT JOIN divisions dv ON dv.id = e.division_id
             LEFT JOIN companies c ON c.id = COALESCE(e.company_id, u.company_id)
             LEFT JOIN leave_leaders ll ON ll.user_id = u.id
             WHERE e.id = ?';
@@ -128,7 +190,7 @@ if ($employeeId <= 0 && !empty($_GET['employee_id'])) {
     $employeeId = (int)$_GET['employee_id'];
 }
 $isUpdate = in_array($method, array('PUT', 'PATCH'), true)
-    || ($method === 'POST' && ($action === 'update' || ($employeeId > 0 && $action !== 'create')));
+    || ($method === 'POST' && ($action === 'update' || ($employeeId > 0 && $action !== 'create' && !in_array($action, array('delete', 'bulk_delete', 'hapus'), true))));
 
 if ($isUpdate) {
     if (!Auth::isHr() && !Auth::isSuperAdmin()) {
@@ -157,6 +219,22 @@ if ($isUpdate) {
         'gender' => 'gender',
         'department_id' => 'department_id',
         'designation_id' => 'designation_id',
+        'division_id' => 'division_id',
+        'position_name' => 'position_name',
+        'nik' => 'nik',
+        'birth_place' => 'birth_place',
+        'birth_date' => 'birth_date',
+        'address' => 'address',
+        'employment_status' => 'employment_status',
+        'join_date' => 'join_date',
+        'ktp_number' => 'ktp_number',
+        'npwp_number' => 'npwp_number',
+        'bpjs_kesehatan' => 'bpjs_kesehatan',
+        'bpjs_ketenagakerjaan' => 'bpjs_ketenagakerjaan',
+        'bank_name' => 'bank_name',
+        'bank_account' => 'bank_account',
+        'emergency_contact_name' => 'emergency_contact_name',
+        'emergency_contact_phone' => 'emergency_contact_phone',
         'is_active' => 'status',
         'status' => 'status',
         'password' => 'password'
@@ -170,6 +248,36 @@ if ($isUpdate) {
     if (!$payload) {
         Json::error('Tidak ada data yang diubah', 400);
     }
+
+    $positionTouched = array_key_exists('position_name', $payload);
+    $designationTouched = array_key_exists('designation_id', $payload);
+    $positionEmpty = $positionTouched && trim((string)$payload['position_name']) === '';
+    $designationEmpty = $designationTouched && (trim((string)$payload['designation_id']) === '' || trim((string)$payload['designation_id']) === '0');
+    if ($positionEmpty || $designationEmpty) {
+        $isActiveLeader = false;
+        $leaderStmt = $db->getPdo()->prepare(
+            'SELECT 1 FROM leave_leaders ll
+             LEFT JOIN users u ON u.id = ll.user_id
+             WHERE COALESCE(ll.employee_id, u.employee_id) = ? LIMIT 1'
+        );
+        $leaderStmt->execute(array((int)$employeeId));
+        $isActiveLeader = (bool)$leaderStmt->fetchColumn();
+        $defaultRoleName = $isActiveLeader ? 'Leader' : 'Employee';
+        if ($positionEmpty) {
+            $payload['position_name'] = $defaultRoleName;
+        }
+        if ($designationEmpty) {
+            $defaultDesignationId = null;
+            foreach ($master->designations($companyId) as $designationRow) {
+                if (strtolower(trim((string)$designationRow['title'])) === strtolower($defaultRoleName)) {
+                    $defaultDesignationId = (int)$designationRow['id'];
+                    break;
+                }
+            }
+            $payload['designation_id'] = $defaultDesignationId !== null ? $defaultDesignationId : null;
+        }
+    }
+
     try {
         $service = new EmployeeAccountService();
         $service->update($employeeId, $payload);
@@ -201,8 +309,17 @@ if (isset($_GET['meta']) && (string)$_GET['meta'] === '1') {
             'title' => (string)$row['title']
         );
     }
+    $divisions = array();
+    foreach ($master->divisions($companyId) as $row) {
+        $divisions[] = array(
+            'id' => (int)$row['id'],
+            'company_id' => $companyId !== null ? (int)$companyId : null,
+            'name' => (string)$row['name']
+        );
+    }
     Json::ok('OK', array(
-        'data' => array('departments' => $departments, 'designations' => $designations),
+        'data' => array('divisions' => $divisions, 'departments' => $departments, 'designations' => $designations),
+        'divisions' => $divisions,
         'departments' => $departments,
         'designations' => $designations
     ));
@@ -210,6 +327,169 @@ if (isset($_GET['meta']) && (string)$_GET['meta'] === '1') {
 
 if ($method === 'POST') {
     Auth::requireApiHr();
+    if (in_array($action, array('delete', 'bulk_delete', 'hapus'), true)) {
+        $companyId = Auth::companyId();
+        if ($companyId === null) {
+            Json::error('company_id tidak tersedia', 403);
+        }
+        $rawIds = array();
+        if (isset($data['employee_ids']) && is_array($data['employee_ids'])) {
+            $rawIds = $data['employee_ids'];
+        } elseif (isset($data['employee_id'])) {
+            $rawIds = array($data['employee_id']);
+        } elseif (isset($data['id'])) {
+            $rawIds = array($data['id']);
+        } elseif ($employeeId > 0) {
+            $rawIds = array($employeeId);
+        }
+        $ids = array();
+        foreach ($rawIds as $rawId) {
+            if ($rawId === null || (string)$rawId === '') {
+                continue;
+            }
+            if (!ctype_digit((string)$rawId)) {
+                Json::error('employee_ids hanya boleh berupa angka', 422);
+            }
+            $intId = (int)$rawId;
+            if ($intId > 0 && !in_array($intId, $ids, true)) {
+                $ids[] = $intId;
+            }
+        }
+        if (empty($ids)) {
+            Json::error('employee_ids tidak boleh kosong', 422);
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $params = array_merge(array((int)$companyId), $ids);
+        $stmt = $db->getPdo()->prepare(
+            'SELECT e.id FROM employees e
+             WHERE e.company_id = ? AND e.id IN (' . $placeholders . ')'
+        );
+        $stmt->execute($params);
+        $validIds = array();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $validIds[] = (int)$row['id'];
+        }
+        if (empty($validIds)) {
+            Json::error('Tidak ada karyawan valid yang dapat dihapus', 404);
+        }
+
+        // Kecualikan akun yang terhubung ke role hr/super_admin.
+        $adminStmt = $db->getPdo()->prepare(
+            'SELECT employee_id FROM users WHERE employee_id IN (' . implode(',', array_fill(0, count($validIds), '?')) . ')
+             AND role IN ("hr", "super_admin")'
+        );
+        $adminStmt->execute($validIds);
+        $protectedIds = array();
+        foreach ($adminStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($row['employee_id'] !== null) {
+                $protectedIds[] = (int)$row['employee_id'];
+            }
+        }
+        $targetIds = array_values(array_diff($validIds, $protectedIds));
+        if (empty($targetIds)) {
+            Json::error('Akun admin tidak dapat dihapus', 403);
+        }
+
+        $pdo = $db->getPdo();
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->beginTransaction();
+        try {
+            $idPlaceholders = implode(',', array_fill(0, count($targetIds), '?'));
+            $pdo->prepare('DELETE FROM leave_leaders WHERE employee_id IN (' . $idPlaceholders . ')')
+                ->execute($targetIds);
+            foreach (array('employee_leaves', 'leave_balances') as $table) {
+                try {
+                    $tableCheck = $pdo->prepare('SHOW TABLES LIKE ?');
+                    $tableCheck->execute(array($table));
+                    if ($tableCheck->fetch()) {
+                        $pdo->prepare('DELETE FROM ' . $table . ' WHERE employee_id IN (' . $idPlaceholders . ')')
+                            ->execute($targetIds);
+                    }
+                } catch (PDOException $e) {
+                }
+            }
+            $pdo->prepare('DELETE FROM users WHERE employee_id IN (' . $idPlaceholders . ') AND role = "employee"')
+                ->execute($targetIds);
+            $deleteStmt = $pdo->prepare(
+                'DELETE FROM employees WHERE company_id = ? AND id IN (' . $idPlaceholders . ')'
+            );
+            $deleteStmt->execute(array_merge(array((int)$companyId), $targetIds));
+            $deletedCount = $deleteStmt->rowCount();
+            $pdo->commit();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Json::error('Gagal menghapus karyawan', 500);
+        }
+
+        Json::ok('Karyawan berhasil dihapus', array(
+            'deleted_count' => (int)$deletedCount,
+            'deleted_ids' => $targetIds
+        ));
+        exit;
+    }
+
+    if ($action === 'create') {
+        $firstName = isset($data['first_name']) ? $data['first_name'] : (isset($data['firstName']) ? $data['firstName'] : '');
+        $lastName = isset($data['last_name']) ? $data['last_name'] : (isset($data['lastName']) ? $data['lastName'] : '');
+        if ($firstName === '' && !array_key_exists('first_name', $data)) {
+            $firstName = (isset($data['full_name']) ? $data['full_name'] : '');
+        }
+        $lastName = $lastName === '' ? (isset($data['full_name']) ? (string)$data['full_name'] : '') : $lastName;
+        $positionName = isset($data['position_name']) ? trim((string)$data['position_name']) : '';
+        $designationInput = isset($data['designation_id']) ? $data['designation_id'] : (isset($data['designation']) ? $data['designation'] : null);
+        $designationEmpty = $designationInput === null || trim((string)$designationInput) === '' || trim((string)$designationInput) === '0';
+        if ($positionName === '' && $designationEmpty) {
+            $positionName = 'Employee';
+            foreach ($master->designations($companyId) as $designationRow) {
+                if (strtolower(trim((string)$designationRow['title'])) === 'employee') {
+                    $designationInput = (int)$designationRow['id'];
+                    $designationEmpty = false;
+                    break;
+                }
+            }
+        }
+        $service = new EmployeeAccountService();
+        $employeeId = $service->create(array(
+            'first_name' => $firstName,
+            'last_name' => $lastName,
+            'user_name' => isset($data['user_name']) ? $data['user_name'] : (isset($data['username']) ? $data['username'] : ''),
+            'username' => isset($data['user_name']) ? $data['user_name'] : (isset($data['username']) ? $data['username'] : ''),
+            'password' => isset($data['password']) ? $data['password'] : '',
+            'email' => isset($data['email']) ? $data['email'] : '',
+            'phone' => isset($data['mobile_no']) ? $data['mobile_no'] : (isset($data['phone']) ? $data['phone'] : ''),
+            'gender' => isset($data['gender']) ? $data['gender'] : 'Male',
+            'department_id' => isset($data['department_id']) ? $data['department_id'] : (isset($data['department']) ? $data['department'] : null),
+            'designation_id' => $designationInput,
+            'division_id' => isset($data['division_id']) ? $data['division_id'] : null,
+            'position_name' => $positionName !== '' ? $positionName : (isset($data['position_name']) ? $data['position_name'] : null),
+            'nik' => isset($data['nik']) ? $data['nik'] : null,
+            'birth_place' => isset($data['birth_place']) ? $data['birth_place'] : null,
+            'birth_date' => isset($data['birth_date']) ? $data['birth_date'] : null,
+            'address' => isset($data['address']) ? $data['address'] : null,
+            'employment_status' => isset($data['employment_status']) ? $data['employment_status'] : null,
+            'join_date' => isset($data['join_date']) ? $data['join_date'] : null,
+            'ktp_number' => isset($data['ktp_number']) ? $data['ktp_number'] : null,
+            'npwp_number' => isset($data['npwp_number']) ? $data['npwp_number'] : null,
+            'bpjs_kesehatan' => isset($data['bpjs_kesehatan']) ? $data['bpjs_kesehatan'] : null,
+            'bpjs_ketenagakerjaan' => isset($data['bpjs_ketenagakerjaan']) ? $data['bpjs_ketenagakerjaan'] : null,
+            'bank_name' => isset($data['bank_name']) ? $data['bank_name'] : null,
+            'bank_account' => isset($data['bank_account']) ? $data['bank_account'] : null,
+            'emergency_contact_name' => isset($data['emergency_contact_name']) ? $data['emergency_contact_name'] : null,
+            'emergency_contact_phone' => isset($data['emergency_contact_phone']) ? $data['emergency_contact_phone'] : null,
+            'status' => isset($data['status']) ? $data['status'] : 1,
+            'create_by' => isset($user['username']) ? $user['username'] : null,
+            'company_id' => $companyId,
+        ));
+        Json::out(array(
+            'success' => true,
+            'message' => 'Karyawan berhasil ditambahkan',
+            'data' => array('employee_id' => $employeeId)
+        ), 201);
+        exit;
+    }
     $kind = isset($data['type'])
         ? $data['type']
         : (isset($data['master']) ? $data['master'] : (isset($data['kind']) ? $data['kind'] : ''));
@@ -250,14 +530,20 @@ $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
                e.mobile_no AS phone,
                c.company_name, c.company_code,
                CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
-               e.department_id, d.name AS department_name,
-               e.designation_id, dg.title AS designation_name,
-               COALESCE(u.is_active, e.status) AS is_active,
-               e.first_name, e.last_name, e.user_name AS nik
-        FROM employees e
-        LEFT JOIN users u ON u.employee_id = e.id
-        LEFT JOIN departments d ON d.id = e.department_id
-        LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                e.department_id, d.name AS department_name,
+                e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
+                e.division_id, dv.name AS division_name,
+                e.position_name, e.nik AS nik_number, e.user_name AS employee_nik,
+                e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
+                e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
+                e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
+                COALESCE(u.is_active, e.status) AS is_active,
+                e.first_name, e.last_name
+         FROM employees e
+         LEFT JOIN users u ON u.employee_id = e.id
+         LEFT JOIN departments d ON d.id = e.department_id
+         LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+         LEFT JOIN divisions dv ON dv.id = e.division_id
         LEFT JOIN companies c ON c.id = COALESCE(e.company_id, u.company_id)
         LEFT JOIN leave_leaders ll ON ll.user_id = u.id';
 $params = array();

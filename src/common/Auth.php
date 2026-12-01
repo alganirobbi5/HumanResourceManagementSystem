@@ -211,13 +211,14 @@ class Auth
         }
         $row = $db->selectOne(
             'SELECT u.id, u.username, u.role, u.employee_id, u.is_active' . $companySelect . ',
-                    e.first_name, e.last_name, e.department_id, e.designation_id,
-                    e.mobile_no AS phone, e.user_name AS employee_nik,
-                    d.name AS department_name, dg.title AS designation_name
+                    e.first_name, e.last_name, e.department_id, e.designation_id, e.division_id,
+                    e.position_name, e.nik, e.mobile_no AS phone, e.user_name AS employee_nik,
+                    d.name AS department_name, dv.name AS division_name, dg.title AS designation_name, dg.title AS designation_title
              FROM users u
              LEFT JOIN employees e ON e.id = u.employee_id'
             . $companyJoin . '
              LEFT JOIN departments d ON d.id = e.department_id
+             LEFT JOIN divisions dv ON dv.id = e.division_id
              LEFT JOIN employee_designations dg ON dg.id = e.designation_id
              WHERE u.id = ? AND u.is_active = 1',
             array($userId)

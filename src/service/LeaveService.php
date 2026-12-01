@@ -1114,4 +1114,119 @@ class LeaveService
 
         return $this->detail($id, $companyId);
     }
+
+    /**
+     * Ringkasan histori cuti, izin keluar, sakit, dan alpa karyawan berjalan.
+     */
+    public function employeeHistorySummary($employeeId, $companyId = null)
+    {
+        $employeeId = (int)$employeeId;
+        $totals = array('cuti' => 0, 'izin' => 0, 'sakit' => 0, 'alpa' => 0);
+        $approvedCounts = array('cuti' => 0, 'izin' => 0, 'sakit' => 0, 'alpa' => 0);
+        $pdo = $this->db->getPdo();
+
+        if ($employeeId > 0) {
+            try {
+                if ($pdo->query("SHOW TABLES LIKE 'leaves'")->fetchColumn()) {
+                    $statusColumn = null;
+                    foreach (array('status', 'staus') as $candidate) {
+                        if ($pdo->query("SHOW COLUMNS FROM leaves LIKE '" . $candidate . "'")->fetch()) {
+                            $statusColumn = $candidate;
+                            break;
+                        }
+                    }
+                    if ($statusColumn !== null) {
+                        $where = array('employee_id = ?');
+                        $params = array($employeeId);
+                        if ($pdo->query("SHOW COLUMNS FROM leaves LIKE 'deleted_at'")->fetch()) {
+                            $where[] = 'deleted_at IS NULL';
+                        }
+                        if ($companyId !== null && $pdo->query("SHOW COLUMNS FROM leaves LIKE 'company_id'")->fetch()) {
+                            $where[] = 'company_id = ?';
+                            $params[] = (int)$companyId;
+                        }
+                        $hasCategory = (bool)$pdo->query("SHOW COLUMNS FROM leaves LIKE 'leave_category'")->fetch();
+                        $fields = $statusColumn . ' AS leave_status';
+                        if ($hasCategory) {
+                            $fields = 'COALESCE(leave_category, "Cuti Tahunan") AS leave_category, ' . $fields;
+                        }
+                        $rows = $this->db->selectAll(
+                            'SELECT ' . $fields . ' FROM leaves WHERE ' . implode(' AND ', $where),
+                            $params
+                        );
+                        foreach ($rows as $row) {
+                            $approved = (int)$row['leave_status'] === 2;
+                            if (!$hasCategory) {
+                                $key = 'cuti';
+                            } elseif ((string)$row['leave_category'] === 'Cuti Sakit') {
+                                $key = 'sakit';
+                            } elseif ((string)$row['leave_category'] === 'Alpa') {
+                                $key = 'alpa';
+                            } else {
+                                $key = 'cuti';
+                            }
+                            $totals[$key]++;
+                            if ($approved) {
+                                $approvedCounts[$key]++;
+                            }
+                        }
+                    }
+                }
+            } catch (PDOException $e) {
+                // Tabel leaves opsional; kembalikan nol bila tidak tersedia.
+            }
+
+            try {
+                if ($pdo->query("SHOW TABLES LIKE 'izin_keluar'")->fetchColumn()) {
+                    $where = array('employee_id = ?');
+                    $params = array($employeeId);
+                    if ($companyId !== null && $pdo->query("SHOW COLUMNS FROM izin_keluar LIKE 'company_id'")->fetch()) {
+                        $where[] = 'company_id = ?';
+                        $params[] = (int)$companyId;
+                    }
+                    $rows = $this->db->selectAll(
+                        'SELECT status FROM izin_keluar WHERE ' . implode(' AND ', $where),
+                        $params
+                    );
+                    foreach ($rows as $row) {
+                        $totals['izin']++;
+                        if (strcasecmp(trim((string)$row['status']), 'approved') === 0) {
+                            $approvedCounts['izin']++;
+                        }
+                    }
+                }
+            } catch (PDOException $e) {
+                // Tabel izin_keluar opsional; kembalikan nol bila tidak tersedia.
+            }
+        }
+
+        $labels = array(
+            'cuti' => 'Cuti',
+            'izin' => 'Izin Keluar',
+            'sakit' => 'Cuti Sakit',
+            'alpa' => 'Alpa'
+        );
+        $result = array();
+        $categories = array();
+        $totalCount = 0;
+        $approvedCount = 0;
+        foreach ($labels as $key => $label) {
+            $total = (int)$totals[$key];
+            $approved = (int)$approvedCounts[$key];
+            $result[$key . '_count'] = $total;
+            $result[$key . '_approved_count'] = $approved;
+            $categories[] = array(
+                'key' => $key,
+                'label' => $label,
+                'total' => $total,
+                'approved' => $approved
+            );
+            $totalCount += $total;
+            $approvedCount += $approved;
+        }
+        $result['total_count'] = (int)$totalCount;
+        $result['approved_count'] = (int)$approvedCount;
+        $result['categories'] = $categories;
+        return $result;
+    }
 }

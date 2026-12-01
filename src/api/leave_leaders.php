@@ -20,7 +20,8 @@ $method = $_SERVER['REQUEST_METHOD'];
 $companyId = Auth::companyId();
 
 if ($method === 'GET') {
-    $data = array('leaders' => $service->listLeaders($companyId));
+    $leaders = $service->listLeaders($companyId);
+    $data = array('leaders' => $leaders, 'data' => $leaders);
     if (!empty($_GET['eligible']) && (string)$_GET['eligible'] === '1' && Auth::isHr()) {
         $data['eligible_users'] = $service->listEligibleUsers($companyId);
     }

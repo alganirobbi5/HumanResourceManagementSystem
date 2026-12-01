@@ -35,7 +35,10 @@ class CompanyOptionService
         return array(
             self::GROUP_TICKET => array(
                 array('label' => 'Slip Gaji'),
+                array('label' => 'Surat Teguran'),
+                array('label' => 'Surat Peringatan'),
                 array('label' => 'Surat Keterangan Kerja'),
+                array('label' => 'Surat Keterangan Aktif Kerja'),
                 array('label' => 'Perubahan Data Pribadi'),
                 array('label' => 'BPJS & Asuransi'),
                 array('label' => 'Reimbursement / Klaim'),
@@ -118,12 +121,21 @@ class CompanyOptionService
             throw new InvalidArgumentException('Grup opsi tidak valid', 422);
         }
         $this->ensureTable();
+        $hasActiveColumn = (bool)$this->pdo->query("SHOW COLUMNS FROM company_options LIKE 'is_active'")->fetch();
+        if (!$hasActiveColumn) {
+            $this->pdo->exec('ALTER TABLE company_options ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1');
+        }
         $stmt = $this->pdo->prepare(
-            'SELECT COUNT(*) FROM company_options
+            'SELECT id FROM company_options
              WHERE company_id = ? AND option_group = ? AND is_active = 1'
         );
         $stmt->execute(array((int)$companyId, $group));
-        if ((int)$stmt->fetchColumn() > 0) {
+        $existingIds = array();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $existingIds[] = (int)$row['id'];
+        }
+        if (!empty($existingIds)) {
+            $this->seedMissingDefaults($group, $companyId);
             return;
         }
         $insert = $this->pdo->prepare(
@@ -139,6 +151,40 @@ class CompanyOptionService
                 isset($option['deducts_quota']) ? (int)$option['deducts_quota'] : 0,
                 isset($option['is_half_day']) ? (int)$option['is_half_day'] : 0,
                 $index + 1
+            ));
+        }
+    }
+
+    private function seedMissingDefaults($group, $companyId)
+    {
+        $existingLabels = array();
+        $stmt = $this->pdo->prepare(
+            'SELECT label FROM company_options WHERE company_id = ? AND option_group = ?'
+        );
+        $stmt->execute(array((int)$companyId, $group));
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $existingLabels[self::key($row['label'])] = true;
+        }
+        $insert = $this->pdo->prepare(
+            'INSERT IGNORE INTO company_options
+             (company_id, option_group, label, deducts_quota, is_half_day, is_active, sort_order)
+             VALUES (?, ?, ?, ?, ?, 1, ?)'
+        );
+        $sort = (int)$this->pdo->query(
+            'SELECT COALESCE(MAX(sort_order), 0) FROM company_options WHERE company_id = ' . (int)$companyId . ' AND option_group = ' . $this->pdo->quote($group)
+        )->fetchColumn();
+        foreach (self::defaults()[$group] as $index => $option) {
+            if (isset($existingLabels[self::key($option['label'])])) {
+                continue;
+            }
+            $sort++;
+            $insert->execute(array(
+                (int)$companyId,
+                $group,
+                $option['label'],
+                isset($option['deducts_quota']) ? (int)$option['deducts_quota'] : 0,
+                isset($option['is_half_day']) ? (int)$option['is_half_day'] : 0,
+                $sort
             ));
         }
     }

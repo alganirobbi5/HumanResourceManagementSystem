@@ -18,6 +18,25 @@ $hr = Auth::requireApiHr();
 
 $data = Json::readRequest();
 $username = isset($data['user_name']) ? $data['user_name'] : (isset($data['username']) ? $data['username'] : '');
+$positionName = isset($data['position_name']) ? trim((string)$data['position_name']) : '';
+$designationInput = isset($data['designation_id']) ? $data['designation_id'] : (isset($data['designation']) ? $data['designation'] : '');
+$designationEmpty = $designationInput === null || trim((string)$designationInput) === '' || trim((string)$designationInput) === '0';
+if ($positionName === '' && $designationEmpty) {
+    $positionName = 'Employee';
+    try {
+        require_once __DIR__ . '/../service/CompanyMasterService.php';
+        require_once __DIR__ . '/../common/DBConnection.php';
+        $master = new CompanyMasterService(DBConnection::pdo());
+        foreach ($master->designations(Auth::companyId()) as $designationRow) {
+            if (strtolower(trim((string)$designationRow['title'])) === 'employee') {
+                $designationInput = (int)$designationRow['id'];
+                $designationEmpty = false;
+                break;
+            }
+        }
+    } catch (Exception $e) {
+    }
+}
 $payload = array(
     'first_name' => isset($data['first_name']) ? $data['first_name'] : (isset($data['firstName']) ? $data['firstName'] : ''),
     'last_name' => isset($data['last_name']) ? $data['last_name'] : (isset($data['lastName']) ? $data['lastName'] : ''),
@@ -33,7 +52,8 @@ $payload = array(
         : (isset($data['number']) ? $data['number'] : ''))))),
     'gender' => isset($data['gender']) ? $data['gender'] : '',
     'department_id' => isset($data['department_id']) ? $data['department_id'] : (isset($data['department']) ? $data['department'] : ''),
-    'designation_id' => isset($data['designation_id']) ? $data['designation_id'] : (isset($data['designation']) ? $data['designation'] : ''),
+    'designation_id' => $designationInput,
+    'position_name' => $positionName,
     'status' => isset($data['status']) ? $data['status'] : 1,
     'create_by' => isset($hr['username']) ? $hr['username'] : null,
     'company_id' => Auth::companyId(),

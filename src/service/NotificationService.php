@@ -11,16 +11,22 @@ class NotificationService
         $this->db = $db ?: new DBConnection();
     }
 
-    public function notifyUser($userId, $title, $message, $type = 'general', $entityType = null, $entityId = null)
+    public function notifyUser($userId, $title, $message, $type = 'general', $entityType = null, $entityId = null, $companyId = null)
     {
         if (!$userId) {
             return false;
         }
-        $id = $this->db->insert(
-            'INSERT INTO notifications (recipient_user_id, title, message, type, related_entity_type, related_entity_id)
-             VALUES (?, ?, ?, ?, ?, ?)',
-            array((int)$userId, $title, $message, $type, $entityType, $entityId !== null ? (int)$entityId : null)
-        );
+        $cols = 'recipient_user_id, title, message, type, related_entity_type, related_entity_id';
+        $ph = '(?, ?, ?, ?, ?, ?)';
+        $params = array((int)$userId, $title, $message, $type, $entityType, $entityId !== null ? (int)$entityId : null);
+        $colList = $cols;
+        if ($companyId !== null) {
+            $colList = 'company_id, ' . $cols;
+            array_unshift($params, (int)$companyId);
+            $ph = '(?, ?, ?, ?, ?, ?, ?)';
+        }
+        $sql = 'INSERT INTO notifications (' . $colList . ') VALUES (' . $ph . ')';
+        $this->db->run($sql, $params);
 
         return true;
     }
@@ -80,6 +86,32 @@ class NotificationService
             return false;
         }
         return $this->notifyUser($user['id'], $title, $message, $type, $entityType, $entityId);
+    }
+
+    /** Kirim notifikasi ke sekumpulan user_id (mis. penerima pengumuman). */
+    public function notifyUsers($userIds, $title, $message, $type = 'general', $entityType = null, $entityId = null, $companyId = null)
+    {
+        foreach ($userIds as $userId) {
+            if ($userId === null || (int)$userId <= 0) {
+                continue;
+            }
+            $this->notifyUser($userId, $title, $message, $type, $entityType, $entityId, $companyId);
+        }
+    }
+
+    /** Kirim notifikasi ke seluruh karyawan aktif perusahaan (scope per company). */
+    public function notifyEmployeesByCompany($companyId, $title, $message, $type = 'general', $entityType = null, $entityId = null)
+    {
+        $rows = $this->db->selectAll(
+            'SELECT u.id FROM users u
+             WHERE u.is_active = 1 AND u.company_id = ?',
+            array((int)$companyId)
+        );
+        $ids = array();
+        foreach ($rows as $row) {
+            $ids[] = (int)$row['id'];
+        }
+        return $this->notifyUsers($ids, $title, $message, $type, $entityType, $entityId, (int)$companyId);
     }
 
     public function forUser($userId, $limit = 10, $onlyUnread = false)
