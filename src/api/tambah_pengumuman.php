@@ -500,11 +500,13 @@ try {
         "recipients" => $recipientEmployeeIds
     ]);
     exit;
-} catch (PDOException $e) {
+} catch (Throwable $e) {
+    error_log('tambah_pengumuman.php: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
     http_response_code(500);
     echo json_encode([
         "success" => false,
-        "message" => "Gagal membuat pengumuman"
+        "status" => "error",
+        "message" => "Gagal membuat pengumuman: " . $e->getMessage()
     ]);
     exit;
 }

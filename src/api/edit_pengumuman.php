@@ -359,11 +359,13 @@ try {
         "recipient_employee_ids" => $recipientEmployeeIds
     ]);
     exit;
-} catch (PDOException $e) {
+} catch (Throwable $e) {
+    error_log('edit_pengumuman.php: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
     http_response_code(500);
     echo json_encode([
         "success" => false,
-        "message" => "Gagal memperbarui pengumuman"
+        "status" => "error",
+        "message" => "Gagal memperbarui pengumuman: " . $e->getMessage()
     ]);
     exit;
 }
