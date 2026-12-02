@@ -81,6 +81,7 @@ function claimEnsureSchema(PDO $pdo)
     claimEnsureColumn($pdo, 'medical_claims', 'receipt_name', 'VARCHAR(255) NULL');
     claimEnsureColumn($pdo, 'medical_claims', 'receipt_path', 'VARCHAR(255) NULL');
     claimEnsureColumn($pdo, 'medical_claims', 'receipt_mime', 'VARCHAR(100) NULL');
+    claimEnsureColumn($pdo, 'medical_claims', 'receipt_data', 'LONGTEXT NULL');
     claimEnsureColumn($pdo, 'medical_claims', 'status', 'VARCHAR(20) NULL DEFAULT "pending"');
     claimEnsureColumn($pdo, 'medical_claims', 'hr_notes', 'TEXT NULL');
     claimEnsureColumn($pdo, 'medical_claims', 'reviewed_by_name', 'VARCHAR(120) NULL');
@@ -101,10 +102,9 @@ function claimActorName(array $user)
 function claimFileUrl($path)
 {
     $path = (string)$path;
-    if ($path === '' || strpos($path, 'data:') === 0) {
-        return null;
-    }
-    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+    if ($path === '') return null;
+    if (strpos($path, 'data:') === 0) return $path;
+    return '../../' . ltrim(str_replace(chr(92), '/', $path), '/');
 }
 
 function claimSafePath($path)
@@ -179,13 +179,16 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
     $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
     $ok = @file_put_contents($destination, $bytes);
+    $relPath = 'uploads/medical_claims/' . $storedName;
     if ($ok === false) {
+        // Fallback: simpan sebagai data URL di DB agar ajuan tetap tercatat walau filesystem VPS permission-denied.
         $err = error_get_last();
         $detail = $err && isset($err['message']) ? $err['message'] : 'unknown';
-        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail . ' [dir=' . $dir . ' writable=' . (is_writable($dir) ? '1' : '0') . ' uid=' . (function_exists('getmyuid') ? getmyuid() : '?') . ']', 500);
+        error_log('medical_claims upload fallback to DB: ' . $detail . ' dir=' . $dir);
+        $relPath = 'data:' . $mime . ';base64,' . base64_encode($bytes);
+    } else {
+        @chmod($destination, 0644);
     }
-    @chmod($destination, 0644);
-    $relPath = 'uploads/medical_claims/' . $storedName;
     $mime = trim((string)$mimeHint);
     if ($mime === '' || strpos($mime, '/') === false) {
         $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
