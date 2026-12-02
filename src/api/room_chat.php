@@ -309,13 +309,21 @@ function chatNormalizeUpload(array $file)
 
 function chatResolveAttachment(array $body)
 {
-    foreach (array('attachment', 'file', 'attachments') as $key) {
+    $fieldNames = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'attachments');
+    foreach ($fieldNames as $key) {
         if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
             continue;
         }
         $file = chatNormalizeUpload($_FILES[$key]);
-        if ((int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
             continue;
+        }
+        if ($err !== UPLOAD_ERR_OK) {
+            if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+                throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            }
+            throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
         }
         return chatSaveAttachment($file);
     }
@@ -371,18 +379,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 $sql .= ' AND id > ?';
                 $params[] = $afterId;
             }
-            $sql .= ' ORDER BY created_at ASC, id ASC';
+            $sql .= ' ORDER BY id ASC';
             $stmt = $pdo->prepare($sql);
             $stmt->execute($params);
             $messages = $stmt->fetchAll(PDO::FETCH_ASSOC);
-            foreach ($messages as &$message) {
-                $message['attachment_url'] = chatAttachmentUrl(
-                    isset($message['attachment_path']) ? $message['attachment_path'] : ''
+            $outMsgs = array();
+            foreach ($messages as $message) {
+                $msgText = isset($message['message']) ? (string)$message['message'] : '';
+                $attPath = isset($message['attachment_path']) ? (string)$message['attachment_path'] : '';
+                if ($msgText === '' && $attPath === '') {
+                    continue;
+                }
+                $attUrl = $attPath !== '' ? chatAttachmentUrl($attPath) : null;
+                $attMime = isset($message['attachment_mime']) ? (string)$message['attachment_mime'] : '';
+                $fileType = null;
+                if ($attUrl !== null) {
+                    $fileType = (strpos($attMime, 'image/') === 0) ? 'image' : 'document';
+                }
+                $outMsgs[] = array(
+                    'id' => (int)$message['id'],
+                    'room_type' => isset($room['room_type']) ? (string)$room['room_type'] : '',
+                    'room_id' => (int)$room['id'],
+                    'sender_id' => isset($message['sender_user_id']) ? (int)$message['sender_user_id'] : 0,
+                    'sender_name' => isset($message['sender_name']) ? (string)$message['sender_name'] : '',
+                    'sender_role' => isset($message['sender_role']) ? (string)$message['sender_role'] : '',
+                    'receiver_id' => null,
+                    'message' => $msgText,
+                    'file_url' => $attUrl,
+                    'file_name' => isset($message['attachment_name']) ? $message['attachment_name'] : null,
+                    'file_type' => $fileType,
+                    'is_mine' => (isset($message['sender_user_id']) && (int)$message['sender_user_id'] === $userId),
+                    'created_at' => isset($message['created_at']) ? $message['created_at'] : null,
                 );
             }
-            unset($message);
             Json::ok('OK', array(
-                'data' => $messages,
+                'data' => $outMsgs,
                 'room' => array(
                     'id' => (int)$room['id'],
                     'room_type' => $room['room_type'],

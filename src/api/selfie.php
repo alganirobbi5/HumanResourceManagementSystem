@@ -136,6 +136,7 @@ if ($isSecondRequest && $method === 'POST') {
         'message' => 'Absen kedua berhasil disimpan',
         'data' => array(
             'id' => (int)$absen['id'],
+            'has_second_clock_in' => true,
             'second_clock_in' => Config::companyNow()->format('H:i:s'),
             'second_selfie_url' => AttendanceService::absoluteSelfieUrl($relativeUrl),
             'second_latitude' => $latitude,

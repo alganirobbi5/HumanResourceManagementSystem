@@ -274,7 +274,8 @@ function perfResolveFile(array $body)
             break;
         }
     }
-    foreach (array('file', 'attachment') as $key) {
+    $fieldNames = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image');
+    foreach ($fieldNames as $key) {
         if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
             continue;
         }
@@ -284,6 +285,9 @@ function perfResolveFile(array $body)
             continue;
         }
         if ($error !== UPLOAD_ERR_OK) {
+            if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+                throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            }
             throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
         }
         $original = isset($file['name']) ? basename((string)$file['name']) : '';

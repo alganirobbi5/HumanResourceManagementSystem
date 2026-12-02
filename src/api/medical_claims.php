@@ -252,13 +252,21 @@ function claimNormalizeUpload(array $file)
 
 function claimResolveReceipt(array $body)
 {
-    foreach (array('receipt', 'file') as $key) {
+    $fieldNames = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'receipt');
+    foreach ($fieldNames as $key) {
         if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
             continue;
         }
         $file = claimNormalizeUpload($_FILES[$key]);
-        if ((int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
             continue;
+        }
+        if ($err !== UPLOAD_ERR_OK) {
+            if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+                throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            }
+            throw new InvalidArgumentException('Gagal mengunggah bukti', 422);
         }
         return claimSaveUploadedFile($file);
     }

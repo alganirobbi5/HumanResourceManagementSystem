@@ -15,7 +15,9 @@ date_default_timezone_set('Asia/Jakarta');
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
 $companyId = Auth::companyId();
-$today = date('Y-m-d');
+$wibTz = new DateTimeZone('Asia/Jakarta');
+$nowWib = new DateTimeImmutable('now', $wibTz);
+$today = $nowWib->format('Y-m-d');
 
 $workStartTime = '08:00';
 $workEndTime = '17:00';
@@ -43,9 +45,19 @@ try {
 } catch (Exception $e) {
 }
 
-$clockInReminderTime = date('H:i', strtotime($today . ' ' . $workStartTime . ':00 +1 minute'));
-$clockOutReminderTime = date('H:i', strtotime($today . ' ' . $workEndTime . ':00 +1 minute'));
-$nowTime = date('H:i');
+$clockInReminderDt = DateTimeImmutable::createFromFormat('Y-m-d H:i', $today . ' ' . $workStartTime, $wibTz);
+if ($clockInReminderDt === false) {
+    $clockInReminderDt = $nowWib->setTime(8, 0);
+}
+$clockInReminderDt = $clockInReminderDt->modify('+1 minute');
+$clockOutReminderDt = DateTimeImmutable::createFromFormat('Y-m-d H:i', $today . ' ' . $workEndTime, $wibTz);
+if ($clockOutReminderDt === false) {
+    $clockOutReminderDt = $nowWib->setTime(17, 0);
+}
+$clockOutReminderDt = $clockOutReminderDt->modify('+1 minute');
+$clockInReminderTime = $clockInReminderDt->format('H:i');
+$clockOutReminderTime = $clockOutReminderDt->format('H:i');
+$nowTime = $nowWib->format('H:i');
 
 if (!$employee_id) {
     $isHr = (isset($user['role']) && $user['role'] === 'hr');
@@ -135,19 +147,13 @@ $absen = $stmt->fetch(PDO::FETCH_ASSOC);
 
 $hasClockIn = $absen && AttendanceService::normalizedTime(isset($absen['clock_in']) ? $absen['clock_in'] : null) !== null;
 $hasClockOut = $absen && AttendanceService::normalizedTime(isset($absen['clock_out']) ? $absen['clock_out'] : null) !== null;
-$isClockInOverdue = !$hasClockIn && $nowTime >= $clockInReminderTime;
-$isClockOutOverdue = $hasClockIn && !$hasClockOut && $nowTime >= $clockOutReminderTime;
+$isClockInOverdue = !$hasClockIn && ($nowWib >= $clockInReminderDt);
+$isClockOutOverdue = $hasClockIn && !$hasClockOut && ($nowWib >= $clockOutReminderDt);
 
 try {
     $dbNotif = new DBConnection();
     $notifUserId = (int)(isset($user['id']) ? $user['id'] : 0);
     if ($notifUserId > 0) {
-        $notifDateExpr = "DATE(created_at)";
-        try {
-            $tz = $dbNotif->selectOne("SELECT TIMEDIFF(NOW(), UTC_TIMESTAMP) AS diff");
-            $notifDateExpr = "DATE(created_at)";
-        } catch (Exception $e) {
-        }
         if ($isClockInOverdue) {
             $existsIn = $dbNotif->selectOne(
                 "SELECT id FROM notifications WHERE recipient_user_id = ? AND title = ? AND DATE(created_at) = ? LIMIT 1",
