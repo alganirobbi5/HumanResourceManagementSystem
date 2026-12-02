@@ -5,29 +5,9 @@ header("Access-Control-Allow-Methods: POST");
 
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
-require_once __DIR__ . '/../service/NotificationService.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
-}
-
-function notifikasiLogin($pdo, $user, $nama, $companyId)
-{
-    try {
-        $role = strtolower((string)(isset($user['role']) ? $user['role'] : ''));
-        if (in_array($role, array('hr', 'super_admin'), true)) {
-            return;
-        }
-        $service = new NotificationService();
-        $service->notifyHr(
-            'Login Karyawan',
-            $nama . ' telah Login',
-            'login',
-            'user',
-            (int)(isset($user['id']) ? $user['id'] : 0)
-        );
-    } catch (Exception $e) {
-    }
 }
 
 /**
@@ -318,8 +298,6 @@ if (!empty($data->username) && !empty($data->password)) {
             } else {
                 unset($_SESSION['admin_name'], $_SESSION['admin_password']);
             }
-
-            notifikasiLogin($pdo, $user, $displayName, $companyId);
 
             http_response_code(200);
             echo json_encode([
