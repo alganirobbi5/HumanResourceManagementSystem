@@ -6,7 +6,6 @@ require_once __DIR__ . '/../common/Json.php';
 
 header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
-
 header('Cache-Control: no-store');
 
 $user = Auth::identify();
@@ -37,37 +36,20 @@ try {
         }
     }
 
-    $hasTargetDivisionCol = false;
-    try {
-        $colTd = $pdo->query("SHOW COLUMNS FROM notices LIKE 'target_division_id'");
-        $hasTargetDivisionCol = $colTd && $colTd->fetch() !== false;
-    } catch (Exception $e) {
-    }
     $fields = 'n.id, n.subject AS title, n.description AS message, n.notice_date AS created_at,
                 COALESCE(c.company_name, "Semua Perusahaan") AS company_name, n.company_id,
-                COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number';
-    $fields .= $hasTargetDivisionCol ? ', n.target_division_id, tdv.name AS target_division_name' : ', NULL AS target_division_id, NULL AS target_division_name';
-    $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'attachment'");
-    if ($col && $col->fetch()) {
-        $fields .= ', n.attachment';
-    }
-    $joinPembuat = '';
-    $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'insert_by'");
-    if ($col && $col->fetch()) {
-        $joinPembuat = ' LEFT JOIN users pembuat_user ON pembuat_user.username = n.insert_by
-            LEFT JOIN employees pembuat ON pembuat.id = pembuat_user.employee_id';
-        $namaPembuat = 'COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), pembuat_user.username, n.insert_by, "-")';
-        $fields .= ', COALESCE(pembuat_user.role, "HR") AS created_by_role'
-            . ', ' . $namaPembuat . ' AS created_by_nama'
-            . ', COALESCE(' . $namaPembuat . ', "HR") AS created_by';
-    } else {
-        $fields .= ', "HR" AS created_by_role, "HR" AS created_by_nama, "HR" AS created_by';
-    }
-    $fields .= ', n.target_type, n.target_filter_summary';
+                COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number,
+                n.target_division_id, d.name AS target_division_name,
+                n.attachment, n.target_type, n.target_filter_summary,
+                COALESCE(pembuat_user.role, "HR") AS created_by_role,
+                COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), pembuat_user.username, n.insert_by, "-") AS created_by_nama,
+                COALESCE(NULLIF(TRIM(CONCAT(pembuat.first_name, " ", pembuat.last_name)), ""), pembuat_user.username, n.insert_by, "HR") AS created_by';
 
-    $joinDiv = $hasTargetDivisionCol ? ' LEFT JOIN divisions tdv ON tdv.id = n.target_division_id' : '';
     $sql = 'SELECT ' . $fields . ' FROM notices n
-            LEFT JOIN companies c ON c.id = n.company_id' . $joinPembuat . $joinDiv;
+            LEFT JOIN companies c ON c.id = n.company_id
+            LEFT JOIN divisions d ON d.id = n.target_division_id
+            LEFT JOIN users pembuat_user ON pembuat_user.username = n.insert_by
+            LEFT JOIN employees pembuat ON pembuat.id = pembuat_user.employee_id';
     $params = array();
     $scopeWhere = array();
     if (!$isSuperAdmin) {
@@ -78,24 +60,19 @@ try {
             $scopeWhere[] = 'n.company_id IS NULL';
         }
         if (!$isHrUser) {
-            $divisionClause = $hasTargetDivisionCol
-                ? " OR (n.target_type = 'division' AND n.target_division_id = ?)"
-                : '';
-            $scopeWhere[] = '(
-                n.target_type = \'all\''
-                . $divisionClause . '
+            $scopeWhere[] = "(
+                n.target_type = 'all'
+                OR (n.target_type = 'division' AND n.target_division_id = ?)
                 OR (
-                    n.target_type = \'selected\'
+                    n.target_type = 'selected'
                     AND EXISTS (
                         SELECT 1 FROM notice_targets nt
                         WHERE nt.notice_id = n.id
                           AND (nt.employee_id = ? OR nt.user_id = ?)
                     )
                 )
-            )';
-            if ($hasTargetDivisionCol) {
-                $params[] = (int)$effectiveDivisionId;
-            }
+            )";
+            $params[] = (int)$effectiveDivisionId;
             $params[] = (int)$employeeId;
             $params[] = (int)$userId;
         }
@@ -104,17 +81,57 @@ try {
     if (!empty($scopeWhere)) {
         $sql .= ' AND ' . implode(' AND ', $scopeWhere);
     }
-    $sql .= ' ORDER BY n.id DESC';
+    $sql .= ' ORDER BY n.id DESC LIMIT 30';
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    $hasNoticeTargets = false;
-    try {
-        $hasNoticeTargets = (bool)$pdo->query("SHOW TABLES LIKE 'notice_targets'")->fetchColumn();
-    } catch (PDOException $e) {
-        $hasNoticeTargets = false;
+    $noticeIds = array();
+    foreach ($rows as $r) {
+        $noticeIds[] = (int)$r['id'];
+    }
+    $targetsByNotice = array();
+    foreach ($noticeIds as $nid) {
+        $targetsByNotice[$nid] = array('recipient_count' => 0, 'recipients' => array());
+    }
+    if (!empty($noticeIds)) {
+        $inPlaceholders = implode(',', array_fill(0, count($noticeIds), '?'));
+        $tstmt = $pdo->prepare(
+            'SELECT nt.notice_id, nt.employee_id, nt.user_id, e.first_name, e.last_name, e.user_name, e.company_id
+             FROM notice_targets nt
+             LEFT JOIN employees e ON e.id = nt.employee_id
+             WHERE nt.notice_id IN (' . $inPlaceholders . ')'
+        );
+        $tstmt->execute($noticeIds);
+        $trows = $tstmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($trows as $t) {
+            $nid = (int)$t['notice_id'];
+            if (!isset($targetsByNotice[$nid])) {
+                continue;
+            }
+            if (!isset($t['employee_id']) || (int)$t['employee_id'] <= 0) {
+                continue;
+            }
+            if ($companyId !== null && $t['company_id'] !== null && (int)$t['company_id'] !== (int)$companyId) {
+                continue;
+            }
+            $name = '';
+            if (isset($t['first_name']) && isset($t['last_name'])) {
+                $name = trim((string)$t['first_name'] . ' ' . (string)$t['last_name']);
+            }
+            if ($name === '') {
+                $name = (string)($t['user_name'] !== null ? $t['user_name'] : '-');
+            }
+            $targetsByNotice[$nid]['recipients'][] = array(
+                'employee_id' => (int)$t['employee_id'],
+                'user_id' => $t['user_id'] !== null ? (int)$t['user_id'] : null,
+                'name' => $name
+            );
+        }
+        foreach ($targetsByNotice as $nid => $info) {
+            $targetsByNotice[$nid]['recipient_count'] = count($info['recipients']);
+        }
     }
 
     $data = array();
@@ -125,40 +142,9 @@ try {
             : null;
         $row['target_division_id'] = isset($row['target_division_id']) && $row['target_division_id'] !== null ? (int)$row['target_division_id'] : null;
         $row['target_division_name'] = isset($row['target_division_name']) && $row['target_division_name'] !== null ? (string)$row['target_division_name'] : null;
-        $row['recipient_count'] = 0;
-        $row['recipients'] = array();
-        if ($hasNoticeTargets) {
-            $targetStmt = $pdo->prepare(
-                'SELECT nt.employee_id, nt.user_id, e.first_name, e.last_name, e.user_name, e.company_id
-                 FROM notice_targets nt
-                 LEFT JOIN employees e ON e.id = nt.employee_id
-                 WHERE nt.notice_id = ?'
-            );
-            $targetStmt->execute(array((int)$row['id']));
-            $targets = $targetStmt->fetchAll(PDO::FETCH_ASSOC);
-            foreach ($targets as $target) {
-                if (!isset($target['employee_id']) || (int)$target['employee_id'] <= 0) {
-                    continue;
-                }
-                if ($companyId !== null && $target['company_id'] !== null
-                    && (int)$target['company_id'] !== (int)$companyId) {
-                    continue;
-                }
-                $name = '';
-                if (isset($target['first_name']) && isset($target['last_name'])) {
-                    $name = trim((string)$target['first_name'] . ' ' . (string)$target['last_name']);
-                }
-                if ($name === '') {
-                    $name = (string)($target['user_name'] !== null ? $target['user_name'] : '-');
-                }
-                $row['recipients'][] = array(
-                    'employee_id' => (int)$target['employee_id'],
-                    'user_id' => $target['user_id'] !== null ? (int)$target['user_id'] : null,
-                    'name' => $name
-                );
-            }
-            $row['recipient_count'] = count($row['recipients']);
-        }
+        $nid = (int)$row['id'];
+        $row['recipient_count'] = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid]['recipient_count'] : 0;
+        $row['recipients'] = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid]['recipients'] : array();
         $data[] = $row;
     }
 
