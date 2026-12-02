@@ -358,8 +358,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             $data[] = paySlipPrepareRow($row);
         }
         Json::ok('OK', array('data' => $data));
-    } catch (PDOException $e) {
-        Json::error('Gagal memuat slip gaji', 500);
+    } catch (Throwable $e) {
+        error_log('pay_slips.php GET: ' . $e->getMessage());
+        Json::error('Gagal memuat slip gaji: ' . $e->getMessage(), 500);
     }
 }
 
@@ -455,8 +456,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
     } catch (RuntimeException $e) {
         Json::error($e->getMessage(), 500);
-    } catch (PDOException $e) {
-        Json::error('Gagal memproses slip gaji', 500);
+    } catch (Throwable $e) {
+        error_log('pay_slips.php POST: ' . $e->getMessage());
+        Json::error('Gagal memproses slip gaji: ' . $e->getMessage(), 500);
     }
 }
 
