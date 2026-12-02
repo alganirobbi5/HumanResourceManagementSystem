@@ -134,6 +134,25 @@ try {
         }
     }
 
+    $noticeIds = array();
+    foreach ($rows as $r) { $noticeIds[] = (int)$r['id']; }
+    $targetsByNotice = array();
+    if ($hasNoticeTargets && !empty($noticeIds)) {
+        $ph = implode(',', array_fill(0, count($noticeIds), '?'));
+        $targetStmt = $pdo->prepare(
+            'SELECT nt.notice_id, nt.employee_id, nt.user_id, e.first_name, e.last_name, e.user_name, e.company_id
+             FROM notice_targets nt
+             LEFT JOIN employees e ON e.id = nt.employee_id
+             WHERE nt.notice_id IN (' . $ph . ')'
+        );
+        $targetStmt->execute($noticeIds);
+        foreach ($targetStmt->fetchAll(PDO::FETCH_ASSOC) as $target) {
+            $nid = (int)$target['notice_id'];
+            if (!isset($targetsByNotice[$nid])) $targetsByNotice[$nid] = array();
+            $targetsByNotice[$nid][] = $target;
+        }
+    }
+
     $data = array();
     foreach ($rows as $row) {
         $row['target_type'] = isset($row['target_type']) ? (string)$row['target_type'] : 'all';
@@ -142,19 +161,51 @@ try {
             : null;
         $row['target_division_id'] = isset($row['target_division_id']) && $row['target_division_id'] !== null ? (int)$row['target_division_id'] : null;
         $row['target_division_name'] = isset($row['target_division_name']) && $row['target_division_name'] !== null ? (string)$row['target_division_name'] : null;
+        // Hindari kirim base64 besar di list; cukup kirim metadata/path.
+        if (isset($row['attachment']) && is_string($row['attachment']) && strlen($row['attachment']) > 50000) {
+            $att = $row['attachment'];
+            $decoded = json_decode($att, true);
+            if (is_array($decoded)) {
+                unset($decoded['dataUrl']);
+                $decoded['has_attachment'] = true;
+                $row['attachment'] = json_encode($decoded);
+            } else {
+                $row['attachment'] = null;
+            }
+            $row['has_attachment'] = true;
+        } elseif (!empty($row['attachment'])) {
+            $row['has_attachment'] = true;
+        }
         $nid = (int)$row['id'];
-        $row['recipient_count'] = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid]['recipient_count'] : 0;
-        $row['recipients'] = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid]['recipients'] : array();
+        $targets = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid] : array();
+        // support both shapes: precomputed or raw list
+        if (isset($targets['recipients'])) {
+            $row['recipient_count'] = (int)$targets['recipient_count'];
+            $row['recipients'] = $targets['recipients'];
+        } else {
+            $row['recipient_count'] = 0;
+            $row['recipients'] = array();
+            foreach ($targets as $target) {
+                if (!isset($target['employee_id']) || (int)$target['employee_id'] <= 0) continue;
+                if ($companyId !== null && $target['company_id'] !== null && (int)$target['company_id'] !== (int)$companyId) continue;
+                $name = '';
+                if (isset($target['first_name']) && isset($target['last_name'])) $name = trim((string)$target['first_name'] . ' ' . (string)$target['last_name']);
+                if ($name === '') $name = (string)($target['user_name'] !== null ? $target['user_name'] : '-');
+                $row['recipients'][] = array('employee_id'=>(int)$target['employee_id'], 'user_id'=>$target['user_id']!==null?(int)$target['user_id']:null, 'name'=>$name);
+            }
+            $row['recipient_count'] = count($row['recipients']);
+        }
         $data[] = $row;
     }
 
     Json::ok('OK', array('data' => $data));
-} catch (PDOException $e) {
+} catch (Throwable $e) {
+    error_log('pengumuman.php error: ' . $e->getMessage());
     http_response_code(500);
     echo json_encode(array(
         'success' => false,
         'status' => 'error',
-        'message' => 'Gagal memuat pengumuman'
+        'message' => 'Gagal memuat pengumuman: ' . $e->getMessage()
     ));
     exit;
 }
