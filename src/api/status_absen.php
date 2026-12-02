@@ -15,6 +15,37 @@ date_default_timezone_set('Asia/Jakarta');
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
 $companyId = Auth::companyId();
+$today = date('Y-m-d');
+
+$workStartTime = '08:00';
+$workEndTime = '17:00';
+try {
+    $pdoSchedule = DBConnection::pdo();
+    $pdoSchedule->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $jamSql = 'SELECT jam_masuk, jam_keluar FROM pengaturan_jam';
+    $jamParams = array();
+    if ($companyId !== null) {
+        $jamSql .= ' WHERE company_id = ?';
+        $jamParams[] = (int)$companyId;
+    }
+    $jamSql .= ' ORDER BY id LIMIT 1';
+    $jamStmt = $pdoSchedule->prepare($jamSql);
+    $jamStmt->execute($jamParams);
+    $jamRow = $jamStmt->fetch(PDO::FETCH_ASSOC);
+    if ($jamRow) {
+        if (!empty($jamRow['jam_masuk'])) {
+            $workStartTime = substr((string)$jamRow['jam_masuk'], 0, 5);
+        }
+        if (!empty($jamRow['jam_keluar'])) {
+            $workEndTime = substr((string)$jamRow['jam_keluar'], 0, 5);
+        }
+    }
+} catch (Exception $e) {
+}
+
+$clockInReminderTime = date('H:i', strtotime($today . ' ' . $workStartTime . ':00 +1 minute'));
+$clockOutReminderTime = date('H:i', strtotime($today . ' ' . $workEndTime . ':00 +1 minute'));
+$nowTime = date('H:i');
 
 if (!$employee_id) {
     $isHr = (isset($user['role']) && $user['role'] === 'hr');
@@ -23,6 +54,8 @@ if (!$employee_id) {
         require_once __DIR__ . '/../service/AdminAttendanceService.php';
         $service = new AdminAttendanceService();
         $statusAdmin = $service->status($adminId, Config::companyToday(), $companyId);
+        $adminHasClockIn = (bool)$statusAdmin['sudah_masuk'];
+        $adminHasClockOut = (bool)$statusAdmin['sudah_pulang'];
         echo json_encode([
             "success" => true,
             "message" => "Status absensi Admin HR",
@@ -35,8 +68,8 @@ if (!$employee_id) {
                 "clock_out" => $statusAdmin['clock_out'],
                 "working_seconds" => (int)$statusAdmin['working_seconds'],
                 "sudah_pulang" => (bool)$statusAdmin['sudah_pulang'],
-                "has_clock_in" => (bool)$statusAdmin['sudah_masuk'],
-                "has_clock_out" => (bool)$statusAdmin['sudah_pulang'],
+                "has_clock_in" => $adminHasClockIn,
+                "has_clock_out" => $adminHasClockOut,
                 "selfie_in_url" => $statusAdmin['selfie_in_url'],
                 "selfie_out_url" => $statusAdmin['selfie_out_url'],
                 "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
@@ -44,7 +77,11 @@ if (!$employee_id) {
                 "second_selfie_url" => isset($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : null,
                 "second_latitude" => isset($statusAdmin['second_latitude']) ? $statusAdmin['second_latitude'] : null,
                 "second_longitude" => isset($statusAdmin['second_longitude']) ? $statusAdmin['second_longitude'] : null,
-                "second_location_name" => isset($statusAdmin['second_location_name']) ? $statusAdmin['second_location_name'] : null
+                "second_location_name" => isset($statusAdmin['second_location_name']) ? $statusAdmin['second_location_name'] : null,
+                "clock_in_reminder_time" => $clockInReminderTime,
+                "clock_out_reminder_time" => $clockOutReminderTime,
+                "is_clock_in_overdue" => !$adminHasClockIn && $nowTime >= $clockInReminderTime,
+                "is_clock_out_overdue" => $adminHasClockIn && !$adminHasClockOut && $nowTime >= $clockOutReminderTime
             ]
         ]);
         exit;
@@ -87,7 +124,7 @@ try {
 
 // HANYA ABSEN MILIK USER YANG TERLOGIN (dari session).
 // Baris yang sudah dihapus HR (soft delete) tidak boleh terbaca lagi.
-$statusParams = array($employee_id, $tanggal);
+$statusParams = array($employee_id, $today);
 if ($companyId !== null) {
     $filterDeleted .= ' AND company_id = ?';
     $statusParams[] = (int)$companyId;
@@ -95,6 +132,63 @@ if ($companyId !== null) {
 $stmt = $pdo->prepare("SELECT id, clock_in, clock_out$selfieColumn FROM attendances WHERE employee_id = ? AND date = ?$filterDeleted ORDER BY id DESC LIMIT 1");
 $stmt->execute($statusParams);
 $absen = $stmt->fetch(PDO::FETCH_ASSOC);
+
+$hasClockIn = $absen && AttendanceService::normalizedTime(isset($absen['clock_in']) ? $absen['clock_in'] : null) !== null;
+$hasClockOut = $absen && AttendanceService::normalizedTime(isset($absen['clock_out']) ? $absen['clock_out'] : null) !== null;
+$isClockInOverdue = !$hasClockIn && $nowTime >= $clockInReminderTime;
+$isClockOutOverdue = $hasClockIn && !$hasClockOut && $nowTime >= $clockOutReminderTime;
+
+try {
+    $dbNotif = new DBConnection();
+    $notifUserId = (int)(isset($user['id']) ? $user['id'] : 0);
+    if ($notifUserId > 0) {
+        $notifDateExpr = "DATE(created_at)";
+        try {
+            $tz = $dbNotif->selectOne("SELECT TIMEDIFF(NOW(), UTC_TIMESTAMP) AS diff");
+            $notifDateExpr = "DATE(created_at)";
+        } catch (Exception $e) {
+        }
+        if ($isClockInOverdue) {
+            $existsIn = $dbNotif->selectOne(
+                "SELECT id FROM notifications WHERE recipient_user_id = ? AND title = ? AND DATE(created_at) = ? LIMIT 1",
+                array($notifUserId, 'Peringatan Absen Masuk', $today)
+            );
+            if (!$existsIn) {
+                $dbNotif->run(
+                    'INSERT INTO notifications (recipient_user_id, title, message, type, related_entity_type, related_entity_id, read_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NOW())',
+                    array(
+                        $notifUserId,
+                        'Peringatan Absen Masuk',
+                        'Sudah lewat pukul ' . $workStartTime . ', Anda belum melakukan absen masuk hari ini.',
+                        'attendance_reminder',
+                        'attendance',
+                        $absen ? (int)$absen['id'] : null
+                    )
+                );
+            }
+        }
+        if ($isClockOutOverdue) {
+            $existsOut = $dbNotif->selectOne(
+                "SELECT id FROM notifications WHERE recipient_user_id = ? AND title = ? AND DATE(created_at) = ? LIMIT 1",
+                array($notifUserId, 'Peringatan Absen Keluar', $today)
+            );
+            if (!$existsOut) {
+                $dbNotif->run(
+                    'INSERT INTO notifications (recipient_user_id, title, message, type, related_entity_type, related_entity_id, read_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NOW())',
+                    array(
+                        $notifUserId,
+                        'Peringatan Absen Keluar',
+                        'Sudah lewat pukul ' . $workEndTime . ', jangan lupa melakukan absen keluar hari ini.',
+                        'attendance_reminder',
+                        'attendance',
+                        $absen ? (int)$absen['id'] : null
+                    )
+                );
+            }
+        }
+    }
+} catch (Exception $e) {
+}
 
 if ($absen) {
     $clockIn = AttendanceService::normalizedTime($absen['clock_in']);
@@ -122,7 +216,11 @@ if ($absen) {
                 : null,
             "second_latitude" => isset($absen['second_latitude']) ? $absen['second_latitude'] : null,
             "second_longitude" => isset($absen['second_longitude']) ? $absen['second_longitude'] : null,
-            "second_location_name" => isset($absen['second_location_name']) ? $absen['second_location_name'] : null
+            "second_location_name" => isset($absen['second_location_name']) ? $absen['second_location_name'] : null,
+            "clock_in_reminder_time" => $clockInReminderTime,
+            "clock_out_reminder_time" => $clockOutReminderTime,
+            "is_clock_in_overdue" => $isClockInOverdue,
+            "is_clock_out_overdue" => $isClockOutOverdue
         ]
     ]);
 } else {
@@ -146,7 +244,11 @@ if ($absen) {
             "second_selfie_url" => null,
             "second_latitude" => null,
             "second_longitude" => null,
-            "second_location_name" => null
+            "second_location_name" => null,
+            "clock_in_reminder_time" => $clockInReminderTime,
+            "clock_out_reminder_time" => $clockOutReminderTime,
+            "is_clock_in_overdue" => $isClockInOverdue,
+            "is_clock_out_overdue" => $isClockOutOverdue
         ]
     ]);
 }
