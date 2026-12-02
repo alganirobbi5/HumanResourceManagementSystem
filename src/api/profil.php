@@ -54,17 +54,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
         }
     }
+    $hasNama = array_key_exists('nama_lengkap', $body) || array_key_exists('first_name', $body) || array_key_exists('last_name', $body);
+    $namaLengkap = trim((string)(isset($body['nama_lengkap']) ? $body['nama_lengkap'] : ''));
+    $firstName = trim((string)(isset($body['first_name']) ? $body['first_name'] : ''));
+    $lastName = trim((string)(isset($body['last_name']) ? $body['last_name'] : ''));
+    if ($hasNama && $namaLengkap === '' && $firstName === '' && $lastName === '') {
+        Json::error('Nama wajib diisi', 422);
+    }
+    if ($hasNama && $namaLengkap !== '' && $firstName === '' && $lastName === '') {
+        $parts = preg_split('/\s+/', $namaLengkap, 2);
+        $firstName = $parts[0];
+        $lastName = isset($parts[1]) ? $parts[1] : '';
+    }
     if ($hasEmail && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         Json::error('Alamat email tidak valid', 422);
     }
-    if (!$hasEmail && $phone === null) {
-        Json::error('email atau phone wajib diisi', 422);
+    if (!$hasEmail && $phone === null && !$hasNama) {
+        Json::error('Tidak ada data profil yang diperbarui', 422);
     }
     if ($phone !== null && strlen($phone) > 15) {
         Json::error('Nomor HP maksimal 15 karakter', 422);
     }
-    if ($phone !== null && !$user['employee_id']) {
-        Json::error('Akun ini tidak terhubung ke data karyawan', 422);
+    if (($phone !== null || $hasNama) && !$user['employee_id']) {
+        // HR tanpa employee: izinkan hanya email/username melalui jalur lain; nama/phone butuh employee
+        if ($hasNama) Json::error('Akun ini tidak terhubung ke data karyawan', 422);
+        if ($phone !== null) Json::error('Akun ini tidak terhubung ke data karyawan', 422);
     }
 
     $pdo = DBConnection::pdo();
@@ -104,6 +118,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $pdo->prepare('UPDATE employees SET ' . $phoneColumn . ' = ? WHERE id = ?')
                 ->execute(array($phone, (int)$user['employee_id']));
+        }
+        if ($hasNama && $user['employee_id']) {
+            $pdo->prepare('UPDATE employees SET first_name = ?, last_name = ? WHERE id = ?')
+                ->execute(array($firstName, $lastName, (int)$user['employee_id']));
+            try {
+                $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'display_name'");
+                if ($col && $col->fetch()) {
+                    $full = trim($firstName . ' ' . $lastName);
+                    $pdo->prepare('UPDATE users SET display_name = ? WHERE employee_id = ? OR id = ?')
+                        ->execute(array($full, (int)$user['employee_id'], (int)$user['id']));
+                }
+            } catch (PDOException $e) {}
+            $updatedIn = $updatedIn === '' ? 'employees' : $updatedIn . ',employees';
         }
     } catch (PDOException $e) {
         Json::error('Gagal menyimpan profil: ' . $e->getMessage(), 500);
