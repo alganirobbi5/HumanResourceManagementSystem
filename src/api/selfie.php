@@ -13,13 +13,16 @@ foreach (array($_REQUEST, Json::readBody()) as $source) {
     if (!is_array($source)) {
         continue;
     }
-    foreach (array('type', 'action') as $hintKey) {
+    foreach (array('type', 'action', 'mode') as $hintKey) {
         if (isset($source[$hintKey])) {
             $requestHints[] = strtolower(trim((string)$source[$hintKey]));
         }
     }
 }
-$isSecondRequest = in_array('second_clock_in', $requestHints, true);
+$isSecondRequest = in_array('second_clock_in', $requestHints, true)
+    || in_array('second', $requestHints, true)
+    || in_array('clock_in_2', $requestHints, true)
+    || in_array('absen_kedua', $requestHints, true);
 $method = strtoupper((string)(isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET'));
 
 if ($isSecondRequest && $method === 'POST') {
@@ -62,10 +65,10 @@ if ($isSecondRequest && $method === 'POST') {
     $absen = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$absen || AttendanceService::normalizedTime(isset($absen['clock_in']) ? $absen['clock_in'] : null) === null) {
-        Json::error('Anda belum melakukan absen masuk hari ini', 400);
+        Json::error('Anda belum melakukan absen pertama hari ini', 400);
     }
     if (AttendanceService::normalizedTime(isset($absen['clock_out']) ? $absen['clock_out'] : null) !== null) {
-        Json::error('Anda sudah absen pulang hari ini', 400);
+        Json::error('Anda sudah menyelesaikan absen keluar hari ini', 400);
     }
     if (!empty($absen['second_clock_in'])) {
         Json::error('Anda sudah melakukan absen kedua hari ini', 400);

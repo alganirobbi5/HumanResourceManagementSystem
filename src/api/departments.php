@@ -76,27 +76,50 @@ if ($method === 'GET') {
 
 if ($method === 'POST') {
     Auth::requireApiHr();
-    $data = Json::readRequest();
-    $action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
-    $name = isset($data['name'])
-        ? $data['name']
-        : (isset($data['department_name']) ? $data['department_name'] : '');
-    $id = isset($data['id']) ? (int)$data['id'] : 0;
+    $input = Json::readRequest();
+    $action = strtolower(trim((string)($input['action'] ?? $_POST['action'] ?? '')));
+    $name = isset($input['name'])
+        ? $input['name']
+        : (isset($input['department_name']) ? $input['department_name'] : '');
+    $id = isset($input['id']) ? (int)$input['id'] : 0;
     $creator = isset($user['username']) ? $user['username'] : null;
-    $hasDivision = array_key_exists('division_id', $data);
-    $divisionId = $hasDivision ? $data['division_id'] : null;
+    $hasDivision = array_key_exists('division_id', $input) || array_key_exists('divisionId', $input);
+    $divisionIdRaw = $input['division_id'] ?? $_POST['division_id'] ?? $input['divisionId'] ?? $_POST['divisionId'] ?? null;
+    if ($hasDivision) {
+        $divisionId = $divisionIdRaw;
+    } else {
+        $divisionId = $divisionIdRaw;
+    }
 
     try {
         if ($action === 'assign_division') {
+            $divisionId = isset($divisionIdRaw) ? (int)$divisionIdRaw : 0;
+            if ($divisionId <= 0) {
+                Json::error('division_id wajib diisi', 422);
+            }
+            $deptIdsRaw = $input['department_ids'] ?? $_POST['department_ids'] ?? null;
             $deptIds = array();
-            if (isset($data['department_ids']) && is_array($data['department_ids'])) {
-                $deptIds = $data['department_ids'];
-            } elseif (isset($data['department_id'])) {
-                $deptIds = array($data['department_id']);
-            } elseif ($id > 0) {
+            if (is_array($deptIdsRaw)) {
+                $deptIds = $deptIdsRaw;
+            } elseif ($deptIdsRaw !== null && (string)$deptIdsRaw !== '') {
+                $deptIds = preg_split('/\s*,\s*/', trim((string)$deptIdsRaw));
+            }
+            if (empty($deptIds) && isset($input['department_id'])) {
+                $deptIds = array($input['department_id']);
+            } elseif (empty($deptIds) && isset($_POST['department_id'])) {
+                $deptIds = array($_POST['department_id']);
+            } elseif (empty($deptIds) && $id > 0) {
                 $deptIds = array($id);
             }
-            $result = $master->assignDepartmentDivision($deptIds, $divisionId, $companyId);
+            $deptIdsInt = array();
+            foreach ($deptIds as $did) {
+                $didi = (int)$did;
+                if ($didi > 0) {
+                    $deptIdsInt[] = $didi;
+                }
+            }
+            $deptIdsInt = array_values(array_unique($deptIdsInt));
+            $result = $master->assignDepartmentDivision($deptIdsInt, $divisionId, $companyId);
             Json::ok('Departemen berhasil dipindahkan ke divisi', array('data' => $result));
         }
         if ($action === 'update' || $action === 'edit' || $action === 'put' || $action === 'patch') {
@@ -117,7 +140,20 @@ if ($method === 'POST') {
             Json::ok('Departemen berhasil dihapus', array('data' => array('id' => $id)));
         }
 
-        $newId = $master->addDepartment($companyId, $name, $creator, $divisionId);
+        // normalize division id
+        $divForSave = null;
+        if ($hasDivision) {
+            $tmp = $divisionIdRaw;
+            if ($tmp === '' || $tmp === null) {
+                $divForSave = null;
+            } else {
+                $tmpi = (int)$tmp;
+                $divForSave = ($tmpi > 0) ? $tmpi : null;
+            }
+        } else {
+            $divForSave = null;
+        }
+        $newId = $master->addDepartment($companyId, $name, $creator, $divForSave, $hasDivision);
         $stmt = $pdoRaw->prepare('SELECT d.id, d.company_id, d.name, d.division_id, dv.name AS division_name FROM departments d LEFT JOIN divisions dv ON dv.id = d.division_id WHERE d.id = ? LIMIT 1');
         $stmt->execute(array($newId));
         $row = $stmt->fetch(PDO::FETCH_ASSOC);

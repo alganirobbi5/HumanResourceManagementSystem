@@ -141,8 +141,9 @@ class CompanyMasterService
     private function addMaster($table, $column, $companyId, $value, $creatorColumn, $creator)
     {
         $value = trim((string)$value);
-        if ($value === '' || strlen($value) > 30) {
-            throw new InvalidArgumentException($column . ' wajib diisi (maksimal 30 karakter)');
+        $maxLen = ($table === 'departments') ? 100 : 30;
+        if ($value === '' || (function_exists('mb_strlen') ? mb_strlen($value) > $maxLen : strlen($value) > $maxLen)) {
+            throw new InvalidArgumentException($column . ' wajib diisi (maksimal ' . $maxLen . ' karakter)');
         }
         if ($companyId === null) {
             throw new InvalidArgumentException('company_id tidak tersedia');
@@ -357,10 +358,10 @@ class CompanyMasterService
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    public function addDepartment($companyId, $name, $createBy = null, $divisionId = null)
+    public function addDepartment($companyId, $name, $createBy = null, $divisionId = null, $hasDivision = true)
     {
         $id = $this->addMaster('departments', 'name', $companyId, $name, 'create_by', $createBy);
-        if ($this->hasColumn('departments', 'division_id')) {
+        if ($this->hasColumn('departments', 'division_id') && $hasDivision) {
             $divisionId = $this->normalizeDivisionId($divisionId, $companyId);
             $this->pdo->prepare('UPDATE departments SET division_id = ? WHERE id = ? AND company_id = ?')
                 ->execute(array($divisionId, (int)$id, (int)$companyId));
@@ -520,8 +521,9 @@ class CompanyMasterService
     private function assertMasterNameAvailable($table, $column, $companyId, $value, $exceptId)
     {
         $value = trim((string)$value);
-        if ($value === '' || strlen($value) > 30) {
-            throw new InvalidArgumentException($column . ' wajib diisi (maksimal 30 karakter)');
+        $maxLen = ($table === 'departments') ? 100 : 30;
+        if ($value === '' || (function_exists('mb_strlen') ? mb_strlen($value) > $maxLen : strlen($value) > $maxLen)) {
+            throw new InvalidArgumentException($column . ' wajib diisi (maksimal ' . $maxLen . ' karakter)');
         }
         $stmt = $this->pdo->prepare(
             'SELECT id FROM ' . $table . '

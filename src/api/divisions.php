@@ -102,7 +102,7 @@ if ($method === 'GET') {
 if ($method === 'POST') {
     Auth::requireApiHr();
     $data = Json::readRequest();
-    $action = isset($data['action']) ? strtolower(trim((string)$data['action'])) : '';
+    $action = strtolower(trim((string)($data['action'] ?? $_POST['action'] ?? '')));
     if ($action === '') {
         $action = isset($data['_method']) ? strtolower(trim((string)$data['_method'])) : 'create';
     }
@@ -121,6 +121,35 @@ if ($method === 'POST') {
     $description = isset($data['description']) ? $data['description'] : null;
 
     try {
+        if ($action === 'assign_division') {
+            $divisionId = isset($data['division_id']) ? (int)$data['division_id'] : 0;
+            if ($divisionId <= 0 && isset($data['id'])) {
+                $divisionId = (int)$data['id'];
+            }
+            if ($divisionId <= 0) {
+                Json::error('division_id wajib diisi', 422);
+            }
+            $deptIdsRaw = $data['department_ids'] ?? null;
+            $deptIds = array();
+            if (is_array($deptIdsRaw)) {
+                $deptIds = $deptIdsRaw;
+            } elseif ($deptIdsRaw !== null && (string)$deptIdsRaw !== '') {
+                $deptIds = preg_split('/\s*,\s*/', trim((string)$deptIdsRaw));
+            }
+            if (empty($deptIds) && isset($data['department_id'])) {
+                $deptIds = array($data['department_id']);
+            }
+            $deptIdsInt = array();
+            foreach ($deptIds as $did) {
+                $didi = (int)$did;
+                if ($didi > 0) {
+                    $deptIdsInt[] = $didi;
+                }
+            }
+            $deptIdsInt = array_values(array_unique($deptIdsInt));
+            $result = $master->assignDepartmentDivision($deptIdsInt, $divisionId, $companyId);
+            Json::ok('Departemen berhasil dipindahkan ke divisi', array('data' => $result));
+        }
         if ($action === 'create') {
             $newId = $master->addDivision($companyId, $name, $description);
             Json::out(array(
