@@ -320,7 +320,11 @@ function ticketSaveAttachment(array $file)
     if ($original === '' || $tmp === '' || !is_uploaded_file($tmp)) {
         throw new InvalidArgumentException('Lampiran tidak valid', 422);
     }
-    if ((int)(isset($file['error']) ? $file['error'] : 0) !== UPLOAD_ERR_OK) {
+    $err = (int)(isset($file['error']) ? $file['error'] : 0);
+    if ($err !== UPLOAD_ERR_OK) {
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+        }
         throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
     }
     $bytes = @file_get_contents($tmp);
@@ -375,8 +379,15 @@ function ticketResolveAttachment(array $body, array $keys, $dataKey, $nameKey, $
             continue;
         }
         $file = ticketNormalizeUpload($_FILES[$key]);
-        if ((int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
             continue;
+        }
+        if ($err !== UPLOAD_ERR_OK) {
+            if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+                throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            }
+            throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);
         }
         return ticketSaveAttachment($file);
     }

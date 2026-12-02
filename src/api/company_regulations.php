@@ -183,7 +183,11 @@ function regSaveUploadedFile(array $file)
     if ($original === '' || $tmp === '' || !is_uploaded_file($tmp)) {
         throw new InvalidArgumentException('Berkas tidak valid', 422);
     }
-    if ((int)(isset($file['error']) ? $file['error'] : 0) !== UPLOAD_ERR_OK) {
+    $err = (int)(isset($file['error']) ? $file['error'] : 0);
+    if ($err !== UPLOAD_ERR_OK) {
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+        }
         throw new InvalidArgumentException('Gagal mengunggah berkas', 422);
     }
     $bytes = @file_get_contents($tmp);
@@ -233,13 +237,21 @@ function regNormalizeUpload(array $file)
 
 function regResolveFile(array $body)
 {
-    foreach (array('file', 'attachment') as $key) {
+    $fieldNames = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image');
+    foreach ($fieldNames as $key) {
         if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
             continue;
         }
         $file = regNormalizeUpload($_FILES[$key]);
-        if ((int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
             continue;
+        }
+        if ($err !== UPLOAD_ERR_OK) {
+            if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+                throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            }
+            throw new InvalidArgumentException('Gagal mengunggah berkas', 422);
         }
         return regSaveUploadedFile($file);
     }

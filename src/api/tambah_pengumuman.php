@@ -41,6 +41,9 @@ function simpanLampiranUpload($file, $companyId)
     if ($err === UPLOAD_ERR_NO_FILE) {
         return null;
     }
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        return array('ok' => false, 'message' => 'Ukuran file melebihi batas server');
+    }
     if ($err !== UPLOAD_ERR_OK || $tmp === '' || !is_uploaded_file($tmp)) {
         return array('ok' => false, 'message' => 'Gagal mengunggah lampiran');
     }
@@ -61,12 +64,15 @@ function simpanLampiranUpload($file, $companyId)
         'webm' => 'video/webm', 'mkv' => 'video/x-matroska', 'zip' => 'application/zip',
     );
     if ($ext === '' || !isset($mimeMap[$ext])) {
-        return array('ok' => false, 'message' => 'Jenis file lampiran tidak didukung');
+        return array('ok' => false, 'message' => 'Jenis file lampiran tidak didukung (jpg, jpeg, png, webp, pdf, doc, docx, xls, xlsx, txt, zip)');
     }
 
     $dir = __DIR__ . '/../../uploads/pengumuman';
     if (!is_dir($dir)) {
-        @mkdir($dir, 0755, true);
+        @mkdir($dir, 0775, true);
+    }
+    if (!is_dir($dir)) {
+        return array('ok' => false, 'message' => 'Folder lampiran tidak tersedia');
     }
     $safeBase = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($original, PATHINFO_FILENAME));
     $safeBase = trim($safeBase, '_');
@@ -89,15 +95,20 @@ function simpanLampiranUpload($file, $companyId)
 
 // Lampiran: dukung multipart file (baru) dan base64 JSON (lama).
 $attachment = '';
-if (isset($_FILES['attachment'])) {
-    $upload = simpanLampiranUpload($_FILES['attachment'], $companyId);
-    if ($upload !== null) {
-        if (!$upload['ok']) {
-            Json::error($upload['message'], 422);
+$uploadFieldKeys = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image');
+foreach ($uploadFieldKeys as $ufk) {
+    if (isset($_FILES[$ufk])) {
+        $upload = simpanLampiranUpload($_FILES[$ufk], $companyId);
+        if ($upload !== null) {
+            if (!$upload['ok']) {
+                Json::error($upload['message'], 422);
+            }
+            $attachment = $upload['value'];
         }
-        $attachment = $upload['value'];
+        break;
     }
-} elseif (isset($data['attachment']) && (string)$data['attachment'] !== '') {
+}
+if ($attachment === '' && isset($data['attachment']) && (string)$data['attachment'] !== '') {
     $check = validateAttachment($data['attachment']);
     if (!$check['ok']) {
         Json::error($check['message'], 422);
