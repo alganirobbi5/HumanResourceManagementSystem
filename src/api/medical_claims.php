@@ -162,13 +162,19 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     if (!in_array($ext, array_keys(claimMimeMap()), true)) {
         throw new InvalidArgumentException('Jenis bukti tidak didukung', 422);
     }
-    $dir = __DIR__ . '/../../uploads/medical_claims';
-    if (!is_dir($dir)) { @mkdir($dir, 0775, true); }
+    $baseDir = realpath(__DIR__ . '/../../');
+    if ($baseDir === false) $baseDir = dirname(dirname(__DIR__));
+    $dir = $baseDir . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'medical_claims';
     if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
+    if (!is_dir($dir)) {
+        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hris_medical_claims';
+        @mkdir($dir, 0777, true);
+    }
     if (!is_dir($dir)) {
         throw new RuntimeException('Folder bukti tidak tersedia: ' . $dir, 500);
     }
-    if (!is_writable($dir)) { @chmod($dir, 0777); }
+    @chmod($dir, 0777);
+    clearstatcache(true, $dir);
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {
         $safeName = 'receipt.' . $ext;
@@ -179,7 +185,12 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     if ($ok === false) {
         $err = error_get_last();
         $detail = $err && isset($err['message']) ? $err['message'] : 'unknown';
-        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail, 500);
+        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail . ' [dir=' . $dir . ' writable=' . (is_writable($dir) ? '1' : '0') . ']', 500);
+    }
+    @chmod($destination, 0644);
+    $relPath = 'uploads/medical_claims/' . $storedName;
+    if (strpos($dir, sys_get_temp_dir()) === 0) {
+        $relPath = $destination;
     }
     $mime = trim((string)$mimeHint);
     if ($mime === '' || strpos($mime, '/') === false) {
@@ -190,7 +201,7 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     }
     return array(
         'name' => $original,
-        'path' => 'uploads/medical_claims/' . $storedName,
+        'path' => $relPath,
         'mime' => $mime
     );
 }
