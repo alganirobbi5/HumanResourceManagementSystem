@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/IzinKeluarService.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
+require_once __DIR__ . '/../service/NotificationService.php';
 require_once __DIR__ . '/../service/AdminLeaveIdentityService.php';
 require_once __DIR__ . '/../service/CompanyOptionService.php';
 
@@ -90,6 +91,26 @@ if ($method === 'POST') {
     }
     try {
         $row = $service->createRequest((int)$pemohonEmployeeId, $data, $companyId, (int)$user['id']);
+        try {
+            $namaPemohon = trim((string)(isset($row['nama_lengkap']) ? $row['nama_lengkap'] : ''));
+            if ($namaPemohon === '' && isset($row['user_name'])) {
+                $namaPemohon = (string)$row['user_name'];
+            }
+            if ($namaPemohon === '') {
+                $namaPemohon = 'Karyawan';
+            }
+            $jamKeluar = substr((string)(isset($row['jam_keluar']) ? $row['jam_keluar'] : ''), 0, 5);
+            $notifikasi = new NotificationService();
+            $notifikasi->notifyUser(
+                (int)$leaderUserId,
+                'Pengajuan Izin Keluar Baru',
+                $namaPemohon . ' mengajukan izin keluar pada ' . (string)(isset($row['tanggal']) ? $row['tanggal'] : '') . ' pukul ' . $jamKeluar . ' menunggu persetujuan.',
+                'izin_keluar',
+                'izin_keluar',
+                (int)(isset($row['id']) ? $row['id'] : 0)
+            );
+        } catch (Exception $e) {
+        }
         Json::ok('Pengajuan izin keluar berhasil disimpan dan menunggu persetujuan', array('data' => $row));
     } catch (InvalidArgumentException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 404 ? 404 : 422);
