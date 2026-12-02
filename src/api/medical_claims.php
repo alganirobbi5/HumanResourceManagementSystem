@@ -163,23 +163,23 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
         throw new InvalidArgumentException('Jenis bukti tidak didukung', 422);
     }
     $dir = __DIR__ . '/../../uploads/medical_claims';
-    if (!is_dir($dir)) {
-        @mkdir($dir, 0775, true);
-    }
-    if (!is_dir($dir)) {
-        @mkdir($dir, 0777, true);
-    }
+    if (!is_dir($dir)) { @mkdir($dir, 0775, true); }
+    if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
     if (!is_dir($dir)) {
         throw new RuntimeException('Folder bukti tidak tersedia: ' . $dir, 500);
     }
+    if (!is_writable($dir)) { @chmod($dir, 0777); }
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {
         $safeName = 'receipt.' . $ext;
     }
     $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
     $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
-    if (@file_put_contents($destination, $bytes) === false) {
-        throw new RuntimeException('Gagal menyimpan bukti', 500);
+    $ok = @file_put_contents($destination, $bytes);
+    if ($ok === false) {
+        $err = error_get_last();
+        $detail = $err && isset($err['message']) ? $err['message'] : 'unknown';
+        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail, 500);
     }
     $mime = trim((string)$mimeHint);
     if ($mime === '' || strpos($mime, '/') === false) {
