@@ -49,6 +49,20 @@ class CompanyMasterService
                 KEY idx_divisions_company (company_id, status)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
         }
+        foreach (array(
+            'company_id' => 'INT(11) NULL',
+            'name' => 'VARCHAR(100) NOT NULL',
+            'description' => 'TEXT NULL',
+            'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
+            'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+        ) as $column => $definition) {
+            if (!$this->hasColumn('divisions', $column)) {
+                $this->pdo->exec('ALTER TABLE divisions ADD COLUMN ' . $column . ' ' . $definition);
+            }
+        }
+        if ($this->hasTable('departments') && !$this->hasColumn('departments', 'division_id')) {
+            $this->pdo->exec('ALTER TABLE departments ADD COLUMN division_id INT(11) NULL DEFAULT NULL');
+        }
     }
 
     private function companyValue($companyId)
@@ -301,15 +315,22 @@ class CompanyMasterService
     public function departments($companyId)
     {
         $companyId = $this->companyValue($companyId);
-        if ($companyId !== null) {
-            if (!$this->hasActiveMasters('departments', $companyId)) {
-                $this->seedMasters($companyId, 'departments', 'name');
-            }
-            $stmt = $this->pdo->prepare('SELECT id, name FROM departments WHERE status = 1 AND company_id = ? ORDER BY name, id');
-            $stmt->execute(array((int)$companyId));
-        } else {
-            $stmt = $this->pdo->query('SELECT id, name FROM departments WHERE status = 1 ORDER BY name, id');
+        $hasDivision = $this->hasTable('divisions') && $this->hasColumn('departments', 'division_id');
+        $select = 'd.id, d.name, d.company_id';
+        $select .= $hasDivision ? ', d.division_id, dv.name AS division_name' : ', NULL AS division_id, NULL AS division_name';
+        $sql = 'SELECT ' . $select . ' FROM departments d';
+        if ($hasDivision) {
+            $sql .= ' LEFT JOIN divisions dv ON dv.id = d.division_id';
         }
+        $sql .= ' WHERE d.status = 1';
+        $params = array();
+        if ($companyId !== null) {
+            $sql .= ' AND d.company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $sql .= ' ORDER BY d.name, d.id';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -336,9 +357,86 @@ class CompanyMasterService
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    public function addDepartment($companyId, $name, $createBy = null)
+    public function addDepartment($companyId, $name, $createBy = null, $divisionId = null)
     {
-        return $this->addMaster('departments', 'name', $companyId, $name, 'create_by', $createBy);
+        $id = $this->addMaster('departments', 'name', $companyId, $name, 'create_by', $createBy);
+        if ($this->hasColumn('departments', 'division_id')) {
+            $divisionId = $this->normalizeDivisionId($divisionId, $companyId);
+            $this->pdo->prepare('UPDATE departments SET division_id = ? WHERE id = ? AND company_id = ?')
+                ->execute(array($divisionId, (int)$id, (int)$companyId));
+            $this->syncEmployeesDivisionByDepartment($id, $companyId, $divisionId);
+        }
+        return $id;
+    }
+
+    private function normalizeDivisionId($divisionId, $companyId)
+    {
+        if ($divisionId === null || $divisionId === '' || $divisionId === 0 || $divisionId === '0') {
+            return null;
+        }
+        $divisionId = (int)$divisionId;
+        if ($divisionId <= 0) {
+            return null;
+        }
+        if (!$this->hasTable('divisions')) {
+            return null;
+        }
+        $stmt = $this->pdo->prepare('SELECT id FROM divisions WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+        $stmt->execute(array($divisionId, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Divisi tidak ditemukan', 422);
+        }
+        return $divisionId;
+    }
+
+    public function syncEmployeesDivisionByDepartment($departmentId, $companyId, $divisionId)
+    {
+        if (!$this->hasTable('employees') || !$this->hasColumn('employees', 'division_id')) {
+            return;
+        }
+        $sql = 'UPDATE employees SET division_id = ? WHERE department_id = ?';
+        $params = array($divisionId !== null ? (int)$divisionId : null, (int)$departmentId);
+        if ($companyId !== null && $this->hasColumn('employees', 'company_id')) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $this->pdo->prepare($sql)->execute($params);
+    }
+
+    public function assignDepartmentDivision($departmentIds, $divisionId, $companyId)
+    {
+        $companyId = $this->companyValue($companyId);
+        if ($companyId === null) {
+            throw new InvalidArgumentException('company_id tidak tersedia');
+        }
+        if (!$this->hasColumn('departments', 'division_id')) {
+            throw new RuntimeException('Kolom division_id pada departments belum tersedia', 500);
+        }
+        $divisionId = $this->normalizeDivisionId($divisionId, $companyId);
+        if (!is_array($departmentIds)) {
+            $departmentIds = array($departmentIds);
+        }
+        $ids = array();
+        foreach ($departmentIds as $departmentId) {
+            $departmentId = (int)$departmentId;
+            if ($departmentId > 0 && !in_array($departmentId, $ids, true)) {
+                $ids[] = $departmentId;
+            }
+        }
+        if (!$ids) {
+            throw new InvalidArgumentException('department_id wajib diisi', 422);
+        }
+        foreach ($ids as $departmentId) {
+            $stmt = $this->pdo->prepare('SELECT id FROM departments WHERE id = ? AND company_id = ? AND status = 1 LIMIT 1');
+            $stmt->execute(array($departmentId, (int)$companyId));
+            if (!$stmt->fetch()) {
+                throw new InvalidArgumentException('Departemen tidak ditemukan', 404);
+            }
+            $this->pdo->prepare('UPDATE departments SET division_id = ? WHERE id = ? AND company_id = ?')
+                ->execute(array($divisionId, $departmentId, (int)$companyId));
+            $this->syncEmployeesDivisionByDepartment($departmentId, $companyId, $divisionId);
+        }
+        return array('department_ids' => $ids, 'division_id' => $divisionId);
     }
 
     public function addDesignation($companyId, $title, $createdBy = null)
@@ -351,18 +449,46 @@ class CompanyMasterService
     public function divisions($companyId)
     {
         $companyId = $this->companyValue($companyId);
-        if ($companyId === null) {
-            $stmt = $this->pdo->query(
-                'SELECT id, company_id, name, description, status FROM divisions
-                 WHERE status = 1 ORDER BY name, id'
-            );
-        } else {
-            $stmt = $this->pdo->prepare(
-                'SELECT id, company_id, name, description, status FROM divisions
-                 WHERE status = 1 AND company_id = ? ORDER BY name, id'
-            );
-            $stmt->execute(array((int)$companyId));
+        $hasDeptDiv = $this->hasTable('departments') && $this->hasColumn('departments', 'division_id');
+        $hasEmpDiv = $this->hasTable('employees') && $this->hasColumn('employees', 'division_id');
+        $empCountSql = '0';
+        if ($hasEmpDiv) {
+            $empCountSql = $hasDeptDiv
+                ? '(SELECT COUNT(*) FROM employees e WHERE e.company_id = d.company_id AND (e.division_id = d.id OR (e.department_id IN (SELECT id FROM departments dp WHERE dp.division_id = d.id AND dp.company_id = d.company_id))))'
+                : '(SELECT COUNT(*) FROM employees e WHERE e.company_id = d.company_id AND e.division_id = d.id)';
         }
+        $sql = 'SELECT d.id, d.company_id, d.name, d.description, d.status, ' . $empCountSql . ' AS employee_count
+                FROM divisions d WHERE d.status = 1';
+        $params = array();
+        if ($companyId !== null) {
+            $sql .= ' AND d.company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $sql .= ' ORDER BY d.name, d.id';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as &$row) {
+            $row['departments'] = $this->divisionDepartments((int)$row['id'], $companyId);
+        }
+        unset($row);
+        return $rows;
+    }
+
+    public function divisionDepartments($divisionId, $companyId = null)
+    {
+        if (!$this->hasTable('departments') || !$this->hasColumn('departments', 'division_id')) {
+            return array();
+        }
+        $sql = 'SELECT id, name, division_id, company_id FROM departments WHERE status = 1 AND division_id = ?';
+        $params = array((int)$divisionId);
+        if ($companyId !== null) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $sql .= ' ORDER BY name, id';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -428,7 +554,7 @@ class CompanyMasterService
         return $stmt->rowCount() > 0;
     }
 
-    public function updateMaster($table, $column, $id, $companyId, $value, $creatorColumn = null, $creator = null)
+    public function updateMaster($table, $column, $id, $companyId, $value, $creatorColumn = null, $creator = null, $divisionId = null, $hasDivision = false)
     {
         $companyId = $this->companyValue($companyId);
         if ($companyId === null || !in_array($table, array('departments', 'employee_designations', 'designations'), true)) {
@@ -440,7 +566,15 @@ class CompanyMasterService
             throw new InvalidArgumentException('Data master tidak ditemukan', 404);
         }
         $value = $this->assertMasterNameAvailable($table, $column, $companyId, $value, $id);
-        return $this->masterAuditColumns($table, $column, $value, $companyId, $id, $creatorColumn, $creator);
+        $changed = $this->masterAuditColumns($table, $column, $value, $companyId, $id, $creatorColumn, $creator);
+        if ($table === 'departments' && $hasDivision && $this->hasColumn('departments', 'division_id')) {
+            $normalizedDivision = $this->normalizeDivisionId($divisionId, $companyId);
+            $this->pdo->prepare('UPDATE departments SET division_id = ? WHERE id = ? AND company_id = ?')
+                ->execute(array($normalizedDivision, (int)$id, (int)$companyId));
+            $this->syncEmployeesDivisionByDepartment($id, $companyId, $normalizedDivision);
+            $changed = true;
+        }
+        return $changed;
     }
 
     public function deleteMaster($table, $id, $companyId, $creatorColumn = null, $creator = null)
@@ -530,11 +664,17 @@ class CompanyMasterService
         if (!$stmt->fetch()) {
             throw new InvalidArgumentException('Divisi tidak ditemukan', 404);
         }
-        $this->pdo->prepare('UPDATE employees SET division_id = NULL WHERE division_id = ? AND company_id = ?')
-            ->execute(array((int)$id, (int)$companyId));
+        if ($this->hasTable('departments') && $this->hasColumn('departments', 'division_id')) {
+            $this->pdo->prepare('UPDATE departments SET division_id = NULL WHERE division_id = ? AND company_id = ?')
+                ->execute(array((int)$id, (int)$companyId));
+        }
+        if ($this->hasTable('employees') && $this->hasColumn('employees', 'division_id')) {
+            $this->pdo->prepare('UPDATE employees SET division_id = NULL WHERE division_id = ? AND company_id = ?')
+                ->execute(array((int)$id, (int)$companyId));
+        }
         try {
             $hasReg = $this->pdo->query("SHOW TABLES LIKE 'company_regulations'")->fetchColumn();
-            if ($hasReg) {
+            if ($hasReg && $this->hasColumn('company_regulations', 'division_id')) {
                 $this->pdo->prepare('UPDATE company_regulations SET division_id = NULL WHERE division_id = ? AND company_id = ?')
                     ->execute(array((int)$id, (int)$companyId));
             }

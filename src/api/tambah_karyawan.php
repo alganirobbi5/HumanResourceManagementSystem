@@ -53,6 +53,7 @@ $payload = array(
     'gender' => isset($data['gender']) ? $data['gender'] : '',
     'department_id' => isset($data['department_id']) ? $data['department_id'] : (isset($data['department']) ? $data['department'] : ''),
     'designation_id' => $designationInput,
+    'division_id' => isset($data['division_id']) ? $data['division_id'] : null,
     'position_name' => $positionName,
     'status' => isset($data['status']) ? $data['status'] : 1,
     'create_by' => isset($hr['username']) ? $hr['username'] : null,

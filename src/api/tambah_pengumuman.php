@@ -93,28 +93,46 @@ function tambahPengumumanParseRecipientIds(array $data)
     return $ids;
 }
 
-// Target penerima wajib: semua atau pilihan karyawan per perusahaan.
+// Target penerima wajib: semua, division, atau pilihan karyawan per perusahaan.
 $targetType = isset($data['target_type']) ? strtolower(trim((string)$data['target_type'])) : '';
 $recipientEmployeeIds = tambahPengumumanParseRecipientIds($data);
+$targetDivisionId = 0;
+foreach (array('target_division_id', 'division_id') as $divKey) {
+    if (isset($data[$divKey]) && trim((string)$data[$divKey]) !== '') {
+        $targetDivisionId = (int)$data[$divKey];
+        break;
+    }
+}
 if ($targetType === '' && !empty($recipientEmployeeIds)) {
     $targetType = 'selected';
 }
-if ($targetType === '') {
-    Json::error('target_type wajib diisi (all atau selected)', 422);
+if ($targetType === '' && $targetDivisionId > 0) {
+    $targetType = 'division';
 }
-if (!in_array($targetType, array('all', 'selected'), true)) {
-    Json::error('target_type harus all atau selected', 422);
+if ($targetType === '') {
+    Json::error('target_type wajib diisi (all, division, atau selected)', 422);
+}
+if (!in_array($targetType, array('all', 'division', 'selected'), true)) {
+    Json::error('target_type harus all, division, atau selected', 422);
 }
 if ($targetType === 'selected') {
     if (empty($recipientEmployeeIds)) {
         Json::error('Pilih minimal 1 karyawan penerima pengumuman', 422);
     }
+    $targetDivisionId = 0;
+} elseif ($targetType === 'division') {
+    if ($targetDivisionId <= 0) {
+        Json::error('target_division_id wajib diisi untuk target division', 422);
+    }
+    $recipientEmployeeIds = array();
 } else {
     $recipientEmployeeIds = array();
+    $targetDivisionId = 0;
 }
 $targetFilterSummary = array(
     'target_type' => $targetType,
-    'recipient_employee_ids' => $recipientEmployeeIds
+    'recipient_employee_ids' => $recipientEmployeeIds,
+    'target_division_id' => $targetDivisionId > 0 ? $targetDivisionId : null
 );
 $targetFilterJson = json_encode($targetFilterSummary);
 
@@ -178,13 +196,30 @@ try {
     $hasTarget = false;
     try {
         $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'target_type'");
-        $hasTarget = $col && $col->fetch() !== false;
+        $rowCol = $col ? $col->fetch(PDO::FETCH_ASSOC) : false;
+        $hasTarget = $rowCol !== false;
         if (!$hasTarget) {
-            $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(20) NOT NULL DEFAULT 'all'");
+            $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
             $hasTarget = true;
+        } else {
+            $typeStr = isset($rowCol['Type']) ? strtolower((string)$rowCol['Type']) : '';
+            if (strpos($typeStr, 'varchar(20)') !== false || strpos($typeStr, "enum(") !== false) {
+                $pdo->exec("ALTER TABLE notices MODIFY COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
+            }
         }
     } catch (PDOException $e) {
         $hasTarget = false;
+    }
+    $hasTargetDivision = false;
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'target_division_id'");
+        $hasTargetDivision = $col && $col->fetch() !== false;
+        if (!$hasTargetDivision) {
+            $pdo->exec("ALTER TABLE notices ADD COLUMN target_division_id INT(11) NULL DEFAULT NULL");
+            $hasTargetDivision = true;
+        }
+    } catch (PDOException $e) {
+        $hasTargetDivision = false;
     }
     $hasSummary = false;
     try {
@@ -197,10 +232,28 @@ try {
     } catch (PDOException $e) {
         $hasSummary = false;
     }
+    if ($targetType === 'division') {
+        $divSql = 'SELECT id FROM divisions WHERE id = ? AND status = 1';
+        $divParams = array($targetDivisionId);
+        if ($companyId !== null) {
+            $divSql .= ' AND company_id = ?';
+            $divParams[] = (int)$companyId;
+        }
+        $divStmt = $pdo->prepare($divSql . ' LIMIT 1');
+        $divStmt->execute($divParams);
+        if (!$divStmt->fetch()) {
+            Json::error('Divisi target tidak ditemukan', 422);
+        }
+    }
     if ($hasTarget) {
         $columns .= ', target_type';
         $placeholders .= ', ?';
         $values[] = $targetType;
+    }
+    if ($hasTargetDivision) {
+        $columns .= ', target_division_id';
+        $placeholders .= ', ?';
+        $values[] = $targetType === 'division' ? $targetDivisionId : null;
     }
     if ($hasSummary) {
         $columns .= ', target_filter_summary';
@@ -277,6 +330,32 @@ try {
                 'notice',
                 $noticeId
             );
+        } elseif ($targetType === 'division') {
+            $stmtRecipients = $pdo->prepare(
+                'SELECT DISTINCT u.id
+                 FROM users u
+                 JOIN employees e ON e.id = u.employee_id
+                 LEFT JOIN departments d ON d.id = e.department_id
+                 WHERE u.is_active = 1 AND u.company_id = ?
+                   AND (d.division_id = ? OR e.division_id = ?)'
+            );
+            $stmtRecipients->execute(array((int)$companyId, $targetDivisionId, $targetDivisionId));
+            $recipientUserIds = array();
+            foreach ($stmtRecipients->fetchAll(PDO::FETCH_ASSOC) as $recipientRow) {
+                $rid = (int)$recipientRow['id'];
+                if ($rid > 0 && !in_array($rid, $recipientUserIds, true)) {
+                    $recipientUserIds[] = $rid;
+                }
+            }
+            $service->notifyUsers(
+                $recipientUserIds,
+                'Pengumuman Baru',
+                $title . ' - ' . $message,
+                'announcement',
+                'notice',
+                $noticeId,
+                (int)$companyId
+            );
         } else {
             $recipientUserIds = array();
             if (!empty($recipientEmployeeIds) && $companyId !== null) {
@@ -316,6 +395,7 @@ try {
         "message" => "Pengumuman berhasil dibuat",
         "announcement_number" => isset($announcementNumber) ? $announcementNumber : null,
         "target_type" => isset($targetType) ? $targetType : '',
+        "target_division_id" => (isset($targetType) && $targetType === 'division') ? $targetDivisionId : null,
         "recipient_count" => count($recipientEmployeeIds),
         "recipients" => $recipientEmployeeIds
     ]);

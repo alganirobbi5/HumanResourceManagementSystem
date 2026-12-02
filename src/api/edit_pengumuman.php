@@ -96,15 +96,24 @@ try {
         $hasAttachment = false;
     }
 
-    foreach (array('target_type', 'target_filter_summary') as $colName) {
+    foreach (array('target_type', 'target_filter_summary', 'target_division_id') as $colName) {
         try {
             $col = $pdo->query("SHOW COLUMNS FROM notices LIKE '" . $colName . "'");
-            $exists = $col && $col->fetch() !== false;
+            $rowCol = $col ? $col->fetch(PDO::FETCH_ASSOC) : false;
+            $exists = $rowCol !== false;
             if (!$exists && $colName === 'target_type') {
-                $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(20) NOT NULL DEFAULT 'all'");
+                $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
+            } elseif ($exists && $colName === 'target_type') {
+                $typeStr = isset($rowCol['Type']) ? strtolower((string)$rowCol['Type']) : '';
+                if (strpos($typeStr, 'varchar(20)') !== false || strpos($typeStr, 'enum(') !== false) {
+                    $pdo->exec("ALTER TABLE notices MODIFY COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
+                }
             }
             if (!$exists && $colName === 'target_filter_summary') {
                 $pdo->exec("ALTER TABLE notices ADD COLUMN target_filter_summary TEXT NULL");
+            }
+            if (!$exists && $colName === 'target_division_id') {
+                $pdo->exec("ALTER TABLE notices ADD COLUMN target_division_id INT(11) NULL DEFAULT NULL");
             }
         } catch (PDOException $e) {
         }
@@ -135,8 +144,18 @@ try {
 
     $targetType = isset($data['target_type']) ? strtolower(trim((string)$data['target_type'])) : '';
     list($recipientsProvided, $recipientEmployeeIds) = editPengumumanParseRecipientIds($data);
+    $targetDivisionId = 0;
+    foreach (array('target_division_id', 'division_id') as $divKey) {
+        if (isset($data[$divKey]) && trim((string)$data[$divKey]) !== '') {
+            $targetDivisionId = (int)$data[$divKey];
+            break;
+        }
+    }
     if ($targetType === '' && $recipientsProvided) {
         $targetType = 'selected';
+    }
+    if ($targetType === '' && $targetDivisionId > 0) {
+        $targetType = 'division';
     }
     if ($targetType === '' && !empty($noticeRow['target_type'])) {
         $targetType = strtolower(trim((string)$noticeRow['target_type']));
@@ -144,8 +163,8 @@ try {
     if ($targetType === '') {
         $targetType = 'all';
     }
-    if (!in_array($targetType, array('all', 'selected'), true)) {
-        Json::error('target_type harus all atau selected', 422);
+    if (!in_array($targetType, array('all', 'division', 'selected'), true)) {
+        Json::error('target_type harus all, division, atau selected', 422);
     }
     if ($targetType === 'selected') {
         if (!$recipientsProvided) {
@@ -159,19 +178,44 @@ try {
         if (empty($recipientEmployeeIds)) {
             Json::error('Pilih minimal 1 karyawan penerima pengumuman', 422);
         }
+        $targetDivisionId = 0;
+    } elseif ($targetType === 'division') {
+        if ($targetDivisionId <= 0) {
+            $existingDivStmt = $pdo->prepare('SELECT target_division_id FROM notices WHERE id = ? LIMIT 1');
+            $existingDivStmt->execute(array($id));
+            $existingDiv = $existingDivStmt->fetch(PDO::FETCH_ASSOC);
+            $targetDivisionId = $existingDiv && !empty($existingDiv['target_division_id']) ? (int)$existingDiv['target_division_id'] : 0;
+        }
+        if ($targetDivisionId <= 0) {
+            Json::error('target_division_id wajib diisi untuk target division', 422);
+        }
+        $divSql = 'SELECT id FROM divisions WHERE id = ? AND status = 1';
+        $divParams = array($targetDivisionId);
+        if ($companyId !== null) {
+            $divSql .= ' AND company_id = ?';
+            $divParams[] = (int)$companyId;
+        }
+        $divStmt = $pdo->prepare($divSql . ' LIMIT 1');
+        $divStmt->execute($divParams);
+        if (!$divStmt->fetch()) {
+            Json::error('Divisi target tidak ditemukan', 422);
+        }
+        $recipientEmployeeIds = array();
     } else {
         $recipientEmployeeIds = array();
+        $targetDivisionId = 0;
     }
 
     $updateBy = mb_substr((string)$user['username'], 0, 30);
     $targetFilterSummary = array(
         'target_type' => $targetType,
-        'recipient_employee_ids' => $recipientEmployeeIds
+        'recipient_employee_ids' => $recipientEmployeeIds,
+        'target_division_id' => $targetDivisionId > 0 ? $targetDivisionId : null
     );
     $targetFilterJson = json_encode($targetFilterSummary);
 
-    $sets = array('subject = ?', 'description = ?', 'update_by = ?', 'update_date = NOW()', 'target_type = ?', 'target_filter_summary = ?');
-    $updateParams = array($title, $message, $updateBy, $targetType, $targetFilterJson);
+    $sets = array('subject = ?', 'description = ?', 'update_by = ?', 'update_date = NOW()', 'target_type = ?', 'target_filter_summary = ?', 'target_division_id = ?');
+    $updateParams = array($title, $message, $updateBy, $targetType, $targetFilterJson, $targetType === 'division' ? $targetDivisionId : null);
     if ($hasAttachment && isset($data['attachment']) && (string)$data['attachment'] !== '') {
         $check = validateAttachment($data['attachment']);
         if (!$check['ok']) {
@@ -222,6 +266,7 @@ try {
         "success" => true,
         "message" => "Pengumuman berhasil diperbarui",
         "target_type" => $targetType,
+        "target_division_id" => $targetType === 'division' ? $targetDivisionId : null,
         "recipient_employee_ids" => $recipientEmployeeIds
     ]);
     exit;

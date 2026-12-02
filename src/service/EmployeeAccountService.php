@@ -265,6 +265,18 @@ class EmployeeAccountService
         }
         $designationValue = $this->storageMasterValue('designation_id', $designationId);
         $extraValues = $this->extraEmployeeValues($data, $companyId);
+        $deptDivisionId = null;
+        if ($departmentId !== null && $this->hasColumn('departments', 'division_id')) {
+            $stmtDept = $this->pdo->prepare('SELECT division_id FROM departments WHERE id = ? AND status = 1 LIMIT 1');
+            $stmtDept->execute(array((int)$departmentId));
+            $deptRow = $stmtDept->fetch(PDO::FETCH_ASSOC);
+            if ($deptRow && !empty($deptRow['division_id'])) {
+                $deptDivisionId = (int)$deptRow['division_id'];
+            }
+        }
+        if ($deptDivisionId !== null && $this->hasColumn('employees', 'division_id')) {
+            $extraValues['division_id'] = $deptDivisionId;
+        }
         if (!ctype_digit($status) || !in_array((int)$status, array(0, 1), true)) {
             throw new InvalidArgumentException('status harus 0 atau 1');
         }
@@ -497,6 +509,23 @@ class EmployeeAccountService
 
         foreach ($this->extraEmployeeValues($data, $companyId) as $field => $value) {
             $employeeChanges[$field] = $value;
+        }
+        if (array_key_exists('department_id', $employeeChanges)
+            && $this->hasColumn('departments', 'division_id')
+            && $this->hasColumn('employees', 'division_id')) {
+            $deptId = $employeeChanges['department_id'];
+            $deptDivisionId = null;
+            if ($deptId !== null && (int)$deptId > 0) {
+                $stmtDept = $this->pdo->prepare('SELECT division_id FROM departments WHERE id = ? AND status = 1 LIMIT 1');
+                $stmtDept->execute(array((int)$deptId));
+                $deptRow = $stmtDept->fetch(PDO::FETCH_ASSOC);
+                if ($deptRow && !empty($deptRow['division_id'])) {
+                    $deptDivisionId = (int)$deptRow['division_id'];
+                }
+            }
+            if ($deptDivisionId !== null) {
+                $employeeChanges['division_id'] = $deptDivisionId;
+            }
         }
 
         $this->pdo->beginTransaction();

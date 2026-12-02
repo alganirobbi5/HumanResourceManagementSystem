@@ -22,6 +22,18 @@ $master = new CompanyMasterService(DBConnection::pdo());
 
 function divisionsMapRow(array $row)
 {
+    $departments = array();
+    if (isset($row['departments']) && is_array($row['departments'])) {
+        foreach ($row['departments'] as $dept) {
+            $departments[] = array(
+                'id' => (int)$dept['id'],
+                'name' => (string)$dept['name'],
+                'department_name' => (string)$dept['name'],
+                'division_id' => isset($dept['division_id']) ? (int)$dept['division_id'] : null,
+                'company_id' => isset($dept['company_id']) && $dept['company_id'] !== null ? (int)$dept['company_id'] : null
+            );
+        }
+    }
     return array(
         'id' => (int)$row['id'],
         'company_id' => isset($row['company_id']) && $row['company_id'] !== null ? (int)$row['company_id'] : null,
@@ -29,24 +41,43 @@ function divisionsMapRow(array $row)
         'division_name' => (string)$row['name'],
         'description' => isset($row['description']) ? (string)$row['description'] : '',
         'status' => isset($row['status']) ? (int)$row['status'] : 1,
-        'employee_count' => isset($row['employee_count']) ? (int)$row['employee_count'] : 0
+        'employee_count' => isset($row['employee_count']) ? (int)$row['employee_count'] : 0,
+        'departments' => $departments
     );
 }
 
 function divisionsDetail($pdo, $id, $companyId)
 {
-    $sql = 'SELECT d.*, (SELECT COUNT(*) FROM employees e WHERE e.division_id = d.id) AS employee_count
-            FROM divisions d WHERE d.id = ?';
-    $params = array((int)$id);
-    if ($companyId !== null) {
-        $sql .= ' AND d.company_id = ?';
-        $params[] = (int)$companyId;
+    $master = new CompanyMasterService($pdo->getPdo());
+    foreach ($master->divisions($companyId) as $row) {
+        if ((int)$row['id'] === (int)$id) {
+            return divisionsMapRow($row);
+        }
     }
-    $row = $pdo->selectOne($sql . ' LIMIT 1', $params);
-    return $row ? divisionsMapRow($row) : null;
+    return null;
 }
 
 $pdo = new DBConnection();
+$rawPdo = $pdo->getPdo();
+try {
+    $tableExists = $rawPdo->query("SHOW TABLES LIKE 'divisions'")->fetchColumn();
+    if ($tableExists) {
+        foreach (array(
+            'company_id' => 'INT(11) NULL',
+            'name' => 'VARCHAR(100) NOT NULL',
+            'description' => 'TEXT NULL',
+            'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
+            'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+        ) as $col => $def) {
+            $stmt = $rawPdo->prepare('SHOW COLUMNS FROM divisions LIKE ?');
+            $stmt->execute(array($col));
+            if ($stmt->fetch() === false) {
+                $rawPdo->exec('ALTER TABLE divisions ADD COLUMN ' . $col . ' ' . $def);
+            }
+        }
+    }
+} catch (Exception $e) {
+}
 
 if ($method === 'GET') {
     $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
@@ -93,10 +124,11 @@ if ($method === 'POST') {
         if ($action === 'create') {
             $newId = $master->addDivision($companyId, $name, $description);
             Json::out(array(
+                'status' => 'ok',
                 'success' => true,
                 'message' => 'Divisi berhasil ditambahkan',
                 'data' => divisionsDetail($pdo, $newId, $companyId)
-            ), 201);
+            ), 200);
         }
         if ($action === 'update' || $action === 'put' || $action === 'patch') {
             if ($id <= 0) {

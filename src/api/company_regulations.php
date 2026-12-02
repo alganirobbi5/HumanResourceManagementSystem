@@ -339,6 +339,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             WHERE cr.company_id = ?';
     $params = array($companyKeyValue);
 
+    if (!$isHr) {
+        $effectiveDivisionId = 0;
+        $empId = Auth::employeeId();
+        if ($empId) {
+            $stmtEff = $pdo->prepare(
+                'SELECT COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS eff_div
+                 FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+                 WHERE e.id = ? LIMIT 1'
+            );
+            $stmtEff->execute(array((int)$empId));
+            $effRow = $stmtEff->fetch(PDO::FETCH_ASSOC);
+            if ($effRow && !empty($effRow['eff_div'])) {
+                $effectiveDivisionId = (int)$effRow['eff_div'];
+            }
+        }
+        $sql .= ' AND (cr.division_id IS NULL OR cr.division_id = 0 OR cr.division_id = ?)';
+        $params[] = $effectiveDivisionId;
+    }
+
     $divisionId = isset($_GET['division_id']) ? (int)$_GET['division_id'] : 0;
     $divisionName = isset($_GET['divisi']) ? trim((string)$_GET['divisi'])
         : (isset($_GET['division']) ? trim((string)$_GET['division']) : '');

@@ -129,7 +129,7 @@ if (!$isHr) {
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
     $stmt = $pdo->prepare("SELECT u.username, u.role, e.id, e.first_name, e.last_name, e.email, e.mobile_no AS phone,
-                                  e.user_name, e.nik, e.division_id, e.department_id, e.designation_id, e.position_name,
+                                  e.user_name, e.nik, COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, e.department_id, e.designation_id, e.position_name,
                                   e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
                                   e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
@@ -139,7 +139,7 @@ if (!$isHr) {
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id
-                           LEFT JOIN divisions dv ON dv.id = e.division_id
+                           LEFT JOIN divisions dv ON dv.id = COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0))
                            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
                            LEFT JOIN leave_leaders ll ON ll.user_id = u.id
                             WHERE u.employee_id = ? LIMIT 1");
@@ -183,7 +183,7 @@ if ($isHr && $employee_id_from_client) {
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
     $stmt = $pdo->prepare("SELECT u.username, u.role, e.id, e.first_name, e.last_name, e.email, e.mobile_no AS phone,
-                                  e.user_name, e.nik, e.division_id, e.department_id, e.designation_id, e.position_name,
+                                  e.user_name, e.nik, COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, e.department_id, e.designation_id, e.position_name,
                                   e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
                                   e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
@@ -193,7 +193,7 @@ if ($isHr && $employee_id_from_client) {
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id
-                           LEFT JOIN divisions dv ON dv.id = e.division_id
+                           LEFT JOIN divisions dv ON dv.id = COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0))
                            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
                            LEFT JOIN leave_leaders ll ON ll.user_id = u.id
                             WHERE u.employee_id = ? LIMIT 1");

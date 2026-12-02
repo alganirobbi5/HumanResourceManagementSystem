@@ -127,7 +127,7 @@ function employeesFetchRow($db, $employeeId, $companyId)
                    CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
                     e.department_id, d.name AS department_name,
                     e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
-                    e.division_id, dv.name AS division_name,
+                    COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, dv.name AS division_name,
                     e.position_name, e.nik AS nik_number, e.user_name AS employee_nik,
                     e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
                     e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
@@ -138,7 +138,7 @@ function employeesFetchRow($db, $employeeId, $companyId)
              LEFT JOIN users u ON u.employee_id = e.id
              LEFT JOIN departments d ON d.id = e.department_id
              LEFT JOIN employee_designations dg ON dg.id = e.designation_id
-             LEFT JOIN divisions dv ON dv.id = e.division_id
+             LEFT JOIN divisions dv ON dv.id = COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0))
             LEFT JOIN companies c ON c.id = COALESCE(e.company_id, u.company_id)
             LEFT JOIN leave_leaders ll ON ll.user_id = u.id
             WHERE e.id = ?';
@@ -524,7 +524,7 @@ $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
                CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
                 e.department_id, d.name AS department_name,
                 e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
-                e.division_id, dv.name AS division_name,
+                COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, dv.name AS division_name,
                 e.position_name, e.nik AS nik_number, e.user_name AS employee_nik,
                 e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
                 e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
@@ -534,8 +534,8 @@ $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
          FROM employees e
          LEFT JOIN users u ON u.employee_id = e.id
          LEFT JOIN departments d ON d.id = e.department_id
-         LEFT JOIN employee_designations dg ON dg.id = e.designation_id
-         LEFT JOIN divisions dv ON dv.id = e.division_id
+            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+            LEFT JOIN divisions dv ON dv.id = COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0))
         LEFT JOIN companies c ON c.id = COALESCE(e.company_id, u.company_id)
         LEFT JOIN leave_leaders ll ON ll.user_id = u.id';
 $params = array();

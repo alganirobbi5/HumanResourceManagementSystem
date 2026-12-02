@@ -20,9 +20,33 @@ try {
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
+    $effectiveDivisionId = 0;
+    if (!$isHrUser && $employeeId > 0) {
+        try {
+            $stmtEff = $pdo->prepare(
+                'SELECT COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS eff_div
+                 FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+                 WHERE e.id = ? LIMIT 1'
+            );
+            $stmtEff->execute(array($employeeId));
+            $effRow = $stmtEff->fetch(PDO::FETCH_ASSOC);
+            if ($effRow && !empty($effRow['eff_div'])) {
+                $effectiveDivisionId = (int)$effRow['eff_div'];
+            }
+        } catch (Exception $e) {
+        }
+    }
+
+    $hasTargetDivisionCol = false;
+    try {
+        $colTd = $pdo->query("SHOW COLUMNS FROM notices LIKE 'target_division_id'");
+        $hasTargetDivisionCol = $colTd && $colTd->fetch() !== false;
+    } catch (Exception $e) {
+    }
     $fields = 'n.id, n.subject AS title, n.description AS message, n.notice_date AS created_at,
                 COALESCE(c.company_name, "Semua Perusahaan") AS company_name, n.company_id,
                 COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number';
+    $fields .= $hasTargetDivisionCol ? ', n.target_division_id, tdv.name AS target_division_name' : ', NULL AS target_division_id, NULL AS target_division_name';
     $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'attachment'");
     if ($col && $col->fetch()) {
         $fields .= ', n.attachment';
@@ -41,8 +65,9 @@ try {
     }
     $fields .= ', n.target_type, n.target_filter_summary';
 
+    $joinDiv = $hasTargetDivisionCol ? ' LEFT JOIN divisions tdv ON tdv.id = n.target_division_id' : '';
     $sql = 'SELECT ' . $fields . ' FROM notices n
-            LEFT JOIN companies c ON c.id = n.company_id' . $joinPembuat;
+            LEFT JOIN companies c ON c.id = n.company_id' . $joinPembuat . $joinDiv;
     $params = array();
     $scopeWhere = array();
     if (!$isSuperAdmin) {
@@ -53,8 +78,12 @@ try {
             $scopeWhere[] = 'n.company_id IS NULL';
         }
         if (!$isHrUser) {
+            $divisionClause = $hasTargetDivisionCol
+                ? " OR (n.target_type = 'division' AND n.target_division_id = ?)"
+                : '';
             $scopeWhere[] = '(
-                n.target_type = \'all\'
+                n.target_type = \'all\''
+                . $divisionClause . '
                 OR (
                     n.target_type = \'selected\'
                     AND EXISTS (
@@ -64,6 +93,9 @@ try {
                     )
                 )
             )';
+            if ($hasTargetDivisionCol) {
+                $params[] = (int)$effectiveDivisionId;
+            }
             $params[] = (int)$employeeId;
             $params[] = (int)$userId;
         }
@@ -91,6 +123,8 @@ try {
         $row['target_filter_summary'] = isset($row['target_filter_summary']) && $row['target_filter_summary'] !== null
             ? (string)$row['target_filter_summary']
             : null;
+        $row['target_division_id'] = isset($row['target_division_id']) && $row['target_division_id'] !== null ? (int)$row['target_division_id'] : null;
+        $row['target_division_name'] = isset($row['target_division_name']) && $row['target_division_name'] !== null ? (string)$row['target_division_name'] : null;
         $row['recipient_count'] = 0;
         $row['recipients'] = array();
         if ($hasNoticeTargets) {
