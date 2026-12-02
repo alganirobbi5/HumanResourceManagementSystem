@@ -165,15 +165,12 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     $baseDir = realpath(__DIR__ . '/../../');
     if ($baseDir === false) $baseDir = dirname(dirname(__DIR__));
     $dir = $baseDir . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'medical_claims';
+    if (!is_dir($dir)) { @mkdir($dir, 0775, true); }
     if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
-    if (!is_dir($dir)) {
-        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hris_medical_claims';
-        @mkdir($dir, 0777, true);
-    }
     if (!is_dir($dir)) {
         throw new RuntimeException('Folder bukti tidak tersedia: ' . $dir, 500);
     }
-    @chmod($dir, 0777);
+    @chmod($dir, 0775);
     clearstatcache(true, $dir);
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {
@@ -185,13 +182,10 @@ function claimStoreFileBytes($original, $bytes, $mimeHint = '')
     if ($ok === false) {
         $err = error_get_last();
         $detail = $err && isset($err['message']) ? $err['message'] : 'unknown';
-        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail . ' [dir=' . $dir . ' writable=' . (is_writable($dir) ? '1' : '0') . ']', 500);
+        throw new RuntimeException('Gagal menyimpan bukti: ' . $detail . ' [dir=' . $dir . ' writable=' . (is_writable($dir) ? '1' : '0') . ' uid=' . (function_exists('getmyuid') ? getmyuid() : '?') . ']', 500);
     }
     @chmod($destination, 0644);
     $relPath = 'uploads/medical_claims/' . $storedName;
-    if (strpos($dir, sys_get_temp_dir()) === 0) {
-        $relPath = $destination;
-    }
     $mime = trim((string)$mimeHint);
     if ($mime === '' || strpos($mime, '/') === false) {
         $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
