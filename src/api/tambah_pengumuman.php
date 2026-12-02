@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 require_once __DIR__ . '/../common/DBConnection.php';
 header("Access-Control-Allow-Origin: *");
@@ -19,6 +19,7 @@ require_once __DIR__ . '/../common/Config.php';
 // bukan dari payload request.
 $user = Auth::requireApi();
 $isSuperAdmin = Auth::isSuperAdmin();
+$companyId = $isSuperAdmin ? null : Auth::companyId();
 if (!$isSuperAdmin && !Auth::isHr()) {
     Json::error('Anda tidak memiliki izin membuat pengumuman', 403);
 }
@@ -32,9 +33,71 @@ if ($title === '' || $message === '') {
     Json::error('Judul dan pesan tidak boleh kosong', 400);
 }
 
-// Validasi lampiran: format data URL, MIME sebenarnya, ekstensi nama file, dan ukuran.
+function simpanLampiranUpload($file, $companyId)
+{
+    $original = isset($file['name']) ? basename((string)$file['name']) : '';
+    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+    $err = isset($file['error']) ? (int)$file['error'] : UPLOAD_ERR_NO_FILE;
+    if ($err === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ($err !== UPLOAD_ERR_OK || $tmp === '' || !is_uploaded_file($tmp)) {
+        return array('ok' => false, 'message' => 'Gagal mengunggah lampiran');
+    }
+    $size = isset($file['size']) ? (int)$file['size'] : @filesize($tmp);
+    if ($size <= 0 || $size > 10 * 1024 * 1024) {
+        return array('ok' => false, 'message' => 'Lampiran terlalu besar (maksimal 10 MB)');
+    }
+
+    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    $mimeMap = array(
+        'pdf' => 'application/pdf', 'doc' => 'application/msword',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls' => 'application/vnd.ms-excel',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
+        'webp' => 'image/webp', 'gif' => 'image/gif', 'txt' => 'text/plain',
+        'csv' => 'text/csv', 'mp4' => 'video/mp4', 'mov' => 'video/quicktime',
+        'webm' => 'video/webm', 'mkv' => 'video/x-matroska', 'zip' => 'application/zip',
+    );
+    if ($ext === '' || !isset($mimeMap[$ext])) {
+        return array('ok' => false, 'message' => 'Jenis file lampiran tidak didukung');
+    }
+
+    $dir = __DIR__ . '/../../uploads/pengumuman';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    $safeBase = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($original, PATHINFO_FILENAME));
+    $safeBase = trim($safeBase, '_');
+    if ($safeBase === '') $safeBase = 'lampiran';
+    $namaFile = date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '_' . substr($safeBase, 0, 60) . '.' . $ext;
+    $dest = $dir . '/' . $namaFile;
+    if (!@move_uploaded_file($tmp, $dest)) {
+        return array('ok' => false, 'message' => 'Gagal menyimpan lampiran');
+    }
+
+    $pathRelatif = 'uploads/pengumuman/' . $namaFile;
+    $value = json_encode(array(
+        'url' => '../../' . $pathRelatif,
+        'path' => $pathRelatif,
+        'namaFile' => $original,
+        'mime' => $mimeMap[$ext],
+    ));
+    return array('ok' => true, 'value' => $value);
+}
+
+// Lampiran: dukung multipart file (baru) dan base64 JSON (lama).
 $attachment = '';
-if (isset($data['attachment']) && (string)$data['attachment'] !== '') {
+if (isset($_FILES['attachment'])) {
+    $upload = simpanLampiranUpload($_FILES['attachment'], $companyId);
+    if ($upload !== null) {
+        if (!$upload['ok']) {
+            Json::error($upload['message'], 422);
+        }
+        $attachment = $upload['value'];
+    }
+} elseif (isset($data['attachment']) && (string)$data['attachment'] !== '') {
     $check = validateAttachment($data['attachment']);
     if (!$check['ok']) {
         Json::error($check['message'], 422);
