@@ -7,6 +7,8 @@ require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/../service/AttendanceReportService.php';
 require_once __DIR__ . '/../service/XlsxWriter.php';
 
+date_default_timezone_set('Asia/Jakarta');
+
 $user = Auth::requireApiHr();
 
 $startDate = isset($_GET['start_date']) ? trim($_GET['start_date']) : '';

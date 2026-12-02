@@ -4,6 +4,8 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/AttendanceSchema.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
 
+date_default_timezone_set('Asia/Jakarta');
+
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
 
@@ -77,11 +79,12 @@ try {
         $secondSelfieUrl = !empty($row['second_selfie_path'])
             ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
             : '';
+        $clockOut = AttendanceService::normalizedTime(isset($row['clock_out']) ? $row['clock_out'] : null);
         fputcsv($output, array(
             $row['date'],
             $nama,
             $row['clock_in'],
-            $row['clock_out'],
+            $clockOut !== null ? $clockOut : '-',
             $row['status'],
             isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : '',
             $secondCoord,

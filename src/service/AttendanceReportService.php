@@ -443,6 +443,8 @@ class AttendanceReportService
             if ($nik === '') {
                 $nik = (string)$row['employee_username'];
             }
+            $clockOut = AttendanceService::normalizedTime(isset($row['clock_out']) ? $row['clock_out'] : null);
+            $workDuration = $row['work_duration'] !== null ? (float)$row['work_duration'] : null;
             $result[] = array(
                 'id' => (int)$row['id'],
                 'employee_id' => $row['employee_id'] !== null ? (int)$row['employee_id'] : null,
@@ -451,8 +453,8 @@ class AttendanceReportService
                 'division_name' => (string)$row['division_name'],
                 'date' => (string)$row['date'],
                 'clock_in' => (string)$row['clock_in'],
-                'clock_out' => (string)$row['clock_out'],
-                'work_duration' => $row['work_duration'] !== null ? (float)$row['work_duration'] : null,
+                'clock_out' => $clockOut !== null ? $clockOut : '-',
+                'work_duration' => ($clockOut !== null && $workDuration !== null) ? $workDuration : '-',
                 'status' => $status,
                 'location_name' => $this->resolveHistoryLocationName($row, $locations),
                 'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,

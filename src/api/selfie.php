@@ -4,6 +4,8 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 
+date_default_timezone_set('Asia/Jakarta');
+
 $user = Auth::requireApi();
 
 $requestHints = array();
@@ -31,7 +33,8 @@ if ($isSecondRequest && $method === 'POST') {
     }
 
     $payload = Json::readRequest();
-    $tanggal = Config::companyToday();
+    $today = date('Y-m-d');
+    $tanggal = $today;
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 

@@ -15,10 +15,12 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AdminAttendanceService.php';
 
+date_default_timezone_set('Asia/Jakarta');
+
 $user = Auth::requireApiAdmin();
 $adminId = Auth::adminId();
 
-$tanggal = isset($_GET['date']) ? trim((string)$_GET['date']) : null;
+$tanggal = Config::companyToday();
 
 try {
     $service = new AdminAttendanceService();

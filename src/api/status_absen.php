@@ -10,6 +10,8 @@ require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/../common/AttendanceSchema.php';
 
+date_default_timezone_set('Asia/Jakarta');
+
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
 $companyId = Auth::companyId();
@@ -33,6 +35,8 @@ if (!$employee_id) {
                 "clock_out" => $statusAdmin['clock_out'],
                 "working_seconds" => (int)$statusAdmin['working_seconds'],
                 "sudah_pulang" => (bool)$statusAdmin['sudah_pulang'],
+                "has_clock_in" => (bool)$statusAdmin['sudah_masuk'],
+                "has_clock_out" => (bool)$statusAdmin['sudah_pulang'],
                 "selfie_in_url" => $statusAdmin['selfie_in_url'],
                 "selfie_out_url" => $statusAdmin['selfie_out_url'],
                 "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
@@ -49,6 +53,10 @@ if (!$employee_id) {
 }
 
 $tanggal = Config::companyToday();
+$today = date('Y-m-d');
+if ($tanggal !== $today) {
+    $tanggal = $today;
+}
 
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -103,6 +111,8 @@ if ($absen) {
             "clock_out" => $clockOut,
             "working_seconds" => AttendanceService::workingSeconds($clockIn, $clockOut, $tanggal),
             "sudah_pulang" => $clockOut !== null,
+            "has_clock_in" => true,
+            "has_clock_out" => $clockOut !== null,
             "selfie_in_url" => !empty($absen['selfie_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=in' : null,
             "selfie_out_url" => !empty($absen['selfie_out_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=out' : null,
             "has_second_clock_in" => $hasSecondClockIn,
@@ -127,6 +137,8 @@ if ($absen) {
             "clock_out" => null,
             "working_seconds" => 0,
             "sudah_pulang" => false,
+            "has_clock_in" => false,
+            "has_clock_out" => false,
             "selfie_in_url" => null,
             "selfie_out_url" => null,
             "has_second_clock_in" => false,

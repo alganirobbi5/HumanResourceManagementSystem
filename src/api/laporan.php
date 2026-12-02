@@ -13,7 +13,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
+require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceReportService.php';
+
+date_default_timezone_set('Asia/Jakarta');
 
 Auth::requireApiHr();
 
