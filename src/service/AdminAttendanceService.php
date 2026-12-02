@@ -4,6 +4,7 @@ require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/AttendanceLocationService.php';
+require_once __DIR__ . '/../common/AttendanceSchema.php';
 
 class AdminAttendanceService
 {
@@ -29,12 +30,19 @@ class AdminAttendanceService
             throw new InvalidArgumentException('Format tanggal tidak valid');
         }
 
+        $pdo = $this->db->getPdo();
+        AttendanceSchema::ensureSecondColumns(AttendanceSchema::ADMIN_TABLE, $pdo);
+
         $columns = 'id, waktu_masuk, waktu_pulang';
-        if ($this->hasColumn('selfie_masuk')) {
-            $columns .= ', selfie_masuk';
+        foreach (array('selfie_masuk', 'selfie_pulang') as $column) {
+            if ($this->hasColumn($column)) {
+                $columns .= ', ' . $column;
+            }
         }
-        if ($this->hasColumn('selfie_pulang')) {
-            $columns .= ', selfie_pulang';
+        foreach (array_keys(AttendanceSchema::secondColumnDefinitions()) as $column) {
+            if ($this->hasColumn($column)) {
+                $columns .= ', ' . $column;
+            }
         }
         $statusSql = 'SELECT ' . $columns . ' FROM admin_attendances WHERE admin_id = ? AND tanggal = ?';
         $statusParams = array((int)$adminId, $tanggal);
@@ -46,6 +54,7 @@ class AdminAttendanceService
 
         $clockIn = $row ? AttendanceService::normalizedTime($row['waktu_masuk']) : null;
         $clockOut = $row ? AttendanceService::normalizedTime($row['waktu_pulang']) : null;
+        $hasSecondClockIn = $row && !empty($row['second_clock_in']);
         return array(
             'id' => $row ? (int)$row['id'] : null,
             'tanggal' => $tanggal,
@@ -60,6 +69,14 @@ class AdminAttendanceService
                 ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
             'selfie_out_url' => $row && !empty($row['selfie_pulang'])
                 ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
+            'has_second_clock_in' => $hasSecondClockIn,
+            'second_clock_in' => $hasSecondClockIn ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+            'second_selfie_url' => $row && !empty($row['second_selfie_path'])
+                ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
+                : null,
+            'second_latitude' => $row && isset($row['second_latitude']) ? $row['second_latitude'] : null,
+            'second_longitude' => $row && isset($row['second_longitude']) ? $row['second_longitude'] : null,
+            'second_location_name' => $row && isset($row['second_location_name']) ? $row['second_location_name'] : null,
         );
     }
 

@@ -3,6 +3,8 @@
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceLocationService.php';
+require_once __DIR__ . '/../common/AttendanceSchema.php';
+require_once __DIR__ . '/../service/AttendanceService.php';
 
 class AttendanceReportService
 {
@@ -13,6 +15,15 @@ class AttendanceReportService
     {
         $this->pdo = $pdo ?: DBConnection::get();
         $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $this->ensureSecondColumns();
+    }
+
+    private function ensureSecondColumns()
+    {
+        AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $this->pdo);
+        if ($this->hasTable('admin_attendances')) {
+            AttendanceSchema::ensureSecondColumns(AttendanceSchema::ADMIN_TABLE, $this->pdo);
+        }
     }
 
     private function hasTable($table)
@@ -78,6 +89,11 @@ class AttendanceReportService
         $columns = array('a.id', 'a.employee_id', 'a.date', 'a.clock_in', 'a.clock_out',
             'a.total_work', 'a.status', 'a.latitude', 'a.longitude');
         foreach (array('gps_accuracy', 'selfie_path', 'selfie_out_path') as $column) {
+            if ($this->hasColumn('attendances', $column)) {
+                $columns[] = 'a.' . $column;
+            }
+        }
+        foreach (array_keys(AttendanceSchema::secondColumnDefinitions()) as $column) {
             if ($this->hasColumn('attendances', $column)) {
                 $columns[] = 'a.' . $column;
             }
@@ -167,6 +183,13 @@ class AttendanceReportService
                 'selfie_out_path' => isset($row['selfie_out_path']) ? $row['selfie_out_path'] : null,
                 'selfie_in_url' => !empty($row['selfie_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=in' : null,
                 'selfie_out_url' => !empty($row['selfie_out_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=out' : null,
+                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'second_selfie_url' => !empty($row['second_selfie_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
+                    : null,
+                'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
+                'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
+                'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,
             );
         }
         return $result;
@@ -180,6 +203,11 @@ class AttendanceReportService
         $columns = array('aa.id', 'aa.admin_id', 'aa.tanggal', 'aa.waktu_masuk', 'aa.waktu_pulang',
             'aa.latitude_masuk', 'aa.longitude_masuk', 'aa.latitude_pulang', 'aa.longitude_pulang',
             'aa.selfie_masuk', 'aa.selfie_pulang');
+        foreach (array_keys(AttendanceSchema::secondColumnDefinitions()) as $column) {
+            if ($this->hasColumn('admin_attendances', $column)) {
+                $columns[] = 'aa.' . $column;
+            }
+        }
         if ($this->hasTable('admins')) {
             $columns[] = 'a.name AS admin_name';
         }
@@ -247,6 +275,13 @@ class AttendanceReportService
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
                 'selfie_out_url' => !empty($row['selfie_pulang'])
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
+                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'second_selfie_url' => !empty($row['second_selfie_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
+                    : null,
+                'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
+                'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
+                'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,
             );
         }
         return $result;
@@ -347,6 +382,9 @@ class AttendanceReportService
         $columns[] = 'e.user_name AS employee_username';
         $columns[] = $this->hasColumn('employees', 'nik') ? 'e.nik AS nik' : 'NULL AS nik';
         $columns[] = $this->hasTable('divisions') ? 'dv.name AS division_name' : 'NULL AS division_name';
+        foreach (array('second_clock_in', 'second_selfie_path', 'second_latitude', 'second_longitude', 'second_location_name') as $column) {
+            $columns[] = $this->hasColumn('attendances', $column) ? 'a.' . $column : 'NULL AS ' . $column;
+        }
 
         $sql = 'SELECT ' . implode(', ', $columns) . '
                 FROM attendances a
@@ -416,7 +454,14 @@ class AttendanceReportService
                 'clock_out' => (string)$row['clock_out'],
                 'work_duration' => $row['work_duration'] !== null ? (float)$row['work_duration'] : null,
                 'status' => $status,
-                'location_name' => $this->resolveHistoryLocationName($row, $locations)
+                'location_name' => $this->resolveHistoryLocationName($row, $locations),
+                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'second_selfie_url' => !empty($row['second_selfie_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
+                    : null,
+                'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
+                'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
+                'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null
             );
         }
         return $result;

@@ -6,6 +6,139 @@ require_once __DIR__ . '/../common/Config.php';
 
 $user = Auth::requireApi();
 
+$requestHints = array();
+foreach (array($_REQUEST, Json::readBody()) as $source) {
+    if (!is_array($source)) {
+        continue;
+    }
+    foreach (array('type', 'action') as $hintKey) {
+        if (isset($source[$hintKey])) {
+            $requestHints[] = strtolower(trim((string)$source[$hintKey]));
+        }
+    }
+}
+$isSecondRequest = in_array('second_clock_in', $requestHints, true);
+$method = strtoupper((string)(isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET'));
+
+if ($isSecondRequest && $method === 'POST') {
+    require_once __DIR__ . '/../common/AttendanceSchema.php';
+    require_once __DIR__ . '/../service/AttendanceService.php';
+    require_once __DIR__ . '/../service/AttendanceLocationService.php';
+
+    $employeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+    if (!$employeeId) {
+        Json::error('Akun ini tidak terhubung ke data karyawan', 400);
+    }
+
+    $payload = Json::readRequest();
+    $tanggal = Config::companyToday();
+    $pdo = DBConnection::pdo();
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+    AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+    $available = AttendanceSchema::availableSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+    if (!in_array('second_clock_in', $available, true)) {
+        Json::error('Skema absen kedua belum tersedia pada database', 500);
+    }
+
+    $locationService = new AttendanceLocationService($pdo);
+    $companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
+
+    $filterDeleted = AttendanceSchema::hasColumn(AttendanceSchema::EMPLOYEE_TABLE, 'deleted_at', $pdo)
+        ? ' AND deleted_at IS NULL' : '';
+    $rowParams = array($employeeId, $tanggal);
+    if ($companyId !== null) {
+        $filterDeleted .= ' AND company_id = ?';
+        $rowParams[] = (int)$companyId;
+    }
+    $stmt = $pdo->prepare(
+        'SELECT id, clock_in, clock_out, second_clock_in FROM attendances
+         WHERE employee_id = ? AND date = ?' . $filterDeleted . ' ORDER BY id DESC LIMIT 1'
+    );
+    $stmt->execute($rowParams);
+    $absen = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$absen || AttendanceService::normalizedTime(isset($absen['clock_in']) ? $absen['clock_in'] : null) === null) {
+        Json::error('Anda belum melakukan absen masuk hari ini', 400);
+    }
+    if (AttendanceService::normalizedTime(isset($absen['clock_out']) ? $absen['clock_out'] : null) !== null) {
+        Json::error('Anda sudah absen pulang hari ini', 400);
+    }
+    if (!empty($absen['second_clock_in'])) {
+        Json::error('Anda sudah melakukan absen kedua hari ini', 400);
+    }
+
+    try {
+        $latitude = $locationService->coordinate(isset($payload['latitude']) ? $payload['latitude'] : null, 'latitude');
+        $longitude = $locationService->coordinate(isset($payload['longitude']) ? $payload['longitude'] : null, 'longitude');
+    } catch (InvalidArgumentException $e) {
+        Json::error($e->getMessage(), 422);
+    }
+    if ($latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180) {
+        Json::error('Koordinat GPS berada di luar rentang yang valid', 422);
+    }
+
+    $selfie = AttendanceService::storeSelfie(
+        isset($payload['selfie']) ? $payload['selfie'] : null,
+        $tanggal,
+        $employeeId,
+        'second_selfie'
+    );
+    if (!$selfie) {
+        Json::error('Foto selfie absen kedua wajib diunggah', 422);
+    }
+
+    $locationName = '';
+    foreach (array('second_location_name', 'location_name') as $key) {
+        if (isset($payload[$key]) && trim((string)$payload[$key]) !== '') {
+            $locationName = trim((string)$payload[$key]);
+            break;
+        }
+    }
+
+    $updates = array('second_clock_in = NOW()');
+    $values = array();
+    $secondValues = array(
+        'second_selfie_path' => $selfie['path'],
+        'second_selfie_mime_type' => $selfie['mime_type'],
+        'second_latitude' => $latitude,
+        'second_longitude' => $longitude,
+        'second_location_name' => $locationName !== '' ? $locationName : null,
+    );
+    foreach ($secondValues as $column => $value) {
+        if (!in_array($column, $available, true)) {
+            continue;
+        }
+        $updates[] = $column . ' = ?';
+        $values[] = $value;
+    }
+    $values[] = (int)$absen['id'];
+    $updateSql = 'UPDATE attendances SET ' . implode(', ', $updates) . ' WHERE id = ?';
+    if ($companyId !== null) {
+        $updateSql .= ' AND company_id = ?';
+        $values[] = (int)$companyId;
+    }
+    $update = $pdo->prepare($updateSql);
+    if (!$update->execute($values) || $update->rowCount() === 0) {
+        Json::error('Gagal menyimpan absen kedua', 500);
+    }
+
+    $relativeUrl = 'selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in';
+    Json::out(array(
+        'success' => true,
+        'status' => 'ok',
+        'message' => 'Absen kedua berhasil disimpan',
+        'data' => array(
+            'id' => (int)$absen['id'],
+            'second_clock_in' => Config::companyNow()->format('H:i:s'),
+            'second_selfie_url' => AttendanceService::absoluteSelfieUrl($relativeUrl),
+            'second_latitude' => $latitude,
+            'second_longitude' => $longitude,
+            'second_location_name' => $locationName !== '' ? $locationName : null,
+        ),
+    ), 201);
+}
+
 $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 $companyId = Auth::companyId();
 if (!$id) {
@@ -13,7 +146,7 @@ if (!$id) {
 }
 
 $type = isset($_GET['type']) ? strtolower(trim((string)$_GET['type'])) : 'in';
-if ($type !== 'in' && $type !== 'out') {
+if ($type !== 'in' && $type !== 'out' && $type !== 'second_clock_in') {
     $type = 'in';
 }
 $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'employee';
@@ -27,13 +160,25 @@ if ($scope === 'admin') {
     if (!isset($user['role']) || $user['role'] !== 'hr') {
         Json::error('Anda tidak berwenang membuka foto ini', 403);
     }
+    if ($type === 'second_clock_in') {
+        require_once __DIR__ . '/../common/AttendanceSchema.php';
+        AttendanceSchema::ensureSecondColumns(AttendanceSchema::ADMIN_TABLE, $db);
+    }
     $adminId = Auth::adminId();
     if ($adminId === null) {
         Json::error('Identitas Admin HR tidak tersedia', 403);
     }
 
-    $pathColumn = $type === 'out' ? 'selfie_pulang' : 'selfie_masuk';
-    $mimeColumn = $type === 'out' ? 'selfie_pulang_mime' : 'selfie_masuk_mime';
+    if ($type === 'second_clock_in') {
+        $pathColumn = 'second_selfie_path';
+        $mimeColumn = 'second_selfie_mime_type';
+    } elseif ($type === 'out') {
+        $pathColumn = 'selfie_pulang';
+        $mimeColumn = 'selfie_pulang_mime';
+    } else {
+        $pathColumn = 'selfie_masuk';
+        $mimeColumn = 'selfie_masuk_mime';
+    }
     if (!$db->selectOne("SHOW COLUMNS FROM admin_attendances LIKE '" . $pathColumn . "'")) {
         Json::error('Foto absensi tidak ditemukan', 404);
     }
@@ -56,8 +201,18 @@ if ($scope === 'admin') {
         Json::error('Anda tidak berwenang membuka foto ini', 403);
     }
 } else {
-    $pathColumn = $type === 'out' ? 'selfie_out_path' : 'selfie_path';
-    $mimeColumn = $type === 'out' ? 'selfie_out_mime_type' : 'selfie_mime_type';
+    if ($type === 'second_clock_in') {
+        require_once __DIR__ . '/../common/AttendanceSchema.php';
+        AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $db);
+        $pathColumn = 'second_selfie_path';
+        $mimeColumn = 'second_selfie_mime_type';
+    } elseif ($type === 'out') {
+        $pathColumn = 'selfie_out_path';
+        $mimeColumn = 'selfie_out_mime_type';
+    } else {
+        $pathColumn = 'selfie_path';
+        $mimeColumn = 'selfie_mime_type';
+    }
     if (!$db->selectOne("SHOW COLUMNS FROM attendances LIKE '" . $pathColumn . "'")) {
         Json::error('Foto absensi tidak ditemukan', 404);
     }

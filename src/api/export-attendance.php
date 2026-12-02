@@ -45,7 +45,7 @@ try {
     }
 
     $writer = new XlsxWriter();
-    $header = array('No.', 'ID / Username', 'Nama', 'Departemen/Jabatan', 'Tanggal', 'Jam Absensi', 'Latitude', 'Longitude', 'Status');
+    $header = array('No.', 'ID / Username', 'Nama', 'Departemen/Jabatan', 'Tanggal', 'Jam Absensi', 'Latitude', 'Longitude', 'Status', 'Jam Absen Kedua', 'Koordinat / Lokasi Absen Kedua', 'Link / Foto Selfie Absen Kedua');
 
     $cursor = $d1;
     $end = $d2;
@@ -53,12 +53,33 @@ try {
         $date = $cursor->format('Y-m-d');
         $sheetRows = array($header);
         if (empty($byDate[$date])) {
-            $sheetRows[] = array('', '', 'Tidak ada data absensi', '', '', '', '', '', '');
+            $sheetRows[] = array('', '', 'Tidak ada data absensi', '', '', '', '', '', '', '', '', '');
         } else {
             $no = 1;
             foreach ($byDate[$date] as $att) {
                 $deptPos = trim(($att['department'] ?: '') . ' / ' . ($att['jabatan'] ?: ''), ' /');
                 $identifier = $att['employee_nik'] ?: $att['username'] ?: ($att['admin_id'] ? 'admin-' . $att['admin_id'] : (string)$att['id']);
+                $secondParts = array();
+                if (isset($att['second_latitude']) && $att['second_latitude'] !== null && $att['second_latitude'] !== '') {
+                    $secondParts[] = $att['second_latitude'];
+                }
+                if (isset($att['second_longitude']) && $att['second_longitude'] !== null && $att['second_longitude'] !== '') {
+                    $secondParts[] = $att['second_longitude'];
+                }
+                $secondCoord = count($secondParts) === 2 ? $secondParts[0] . ', ' . $secondParts[1] : '';
+                $secondLocation = isset($att['second_location_name']) ? trim((string)$att['second_location_name']) : '';
+                if ($secondLocation !== '') {
+                    $secondCoord = trim($secondCoord . ' ' . $secondLocation);
+                }
+                $secondSelfieUrl = '';
+                if (!empty($att['second_selfie_url'])) {
+                    $secondSelfieUrl = AttendanceService::absoluteSelfieUrl($att['second_selfie_url']);
+                } elseif (!empty($att['second_selfie_path'])) {
+                    $secondSelfieUrl = AttendanceService::absoluteSelfieUrl(
+                        'selfie.php?id=' . (int)$att['id'] . '&type=second_clock_in' .
+                        ((isset($att['record_type']) && $att['record_type'] === 'admin') ? '&scope=admin' : '')
+                    );
+                }
                 $sheetRows[] = array(
                     $no++,
                     $identifier,
@@ -68,7 +89,10 @@ try {
                     $att['clock_in'],
                     $att['latitude'],
                     $att['longitude'],
-                    $att['status']
+                    $att['status'],
+                    isset($att['second_clock_in']) ? $att['second_clock_in'] : '',
+                    $secondCoord,
+                    $secondSelfieUrl
                 );
             }
         }

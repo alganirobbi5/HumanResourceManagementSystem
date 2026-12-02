@@ -8,6 +8,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
+require_once __DIR__ . '/../common/AttendanceSchema.php';
 
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
@@ -33,7 +34,13 @@ if (!$employee_id) {
                 "working_seconds" => (int)$statusAdmin['working_seconds'],
                 "sudah_pulang" => (bool)$statusAdmin['sudah_pulang'],
                 "selfie_in_url" => $statusAdmin['selfie_in_url'],
-                "selfie_out_url" => $statusAdmin['selfie_out_url']
+                "selfie_out_url" => $statusAdmin['selfie_out_url'],
+                "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
+                "second_clock_in" => isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null,
+                "second_selfie_url" => isset($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : null,
+                "second_latitude" => isset($statusAdmin['second_latitude']) ? $statusAdmin['second_latitude'] : null,
+                "second_longitude" => isset($statusAdmin['second_longitude']) ? $statusAdmin['second_longitude'] : null,
+                "second_location_name" => isset($statusAdmin['second_location_name']) ? $statusAdmin['second_location_name'] : null
             ]
         ]);
         exit;
@@ -45,10 +52,12 @@ $tanggal = Config::companyToday();
 
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
 
 $selfieColumn = '';
+$secondSelectColumns = array('second_clock_in', 'second_selfie_path', 'second_latitude', 'second_longitude', 'second_location_name');
 try {
-    foreach (array('selfie_path', 'selfie_out_path') as $column) {
+    foreach (array_merge(array('selfie_path', 'selfie_out_path'), $secondSelectColumns) as $column) {
         $col = $pdo->query("SHOW COLUMNS FROM attendances LIKE '" . $column . "'");
         if ($col && $col->fetch()) {
             $selfieColumn .= ', ' . $column;
@@ -82,6 +91,7 @@ $absen = $stmt->fetch(PDO::FETCH_ASSOC);
 if ($absen) {
     $clockIn = AttendanceService::normalizedTime($absen['clock_in']);
     $clockOut = AttendanceService::normalizedTime($absen['clock_out']);
+    $hasSecondClockIn = !empty($absen['second_clock_in']);
     echo json_encode([
         "success" => true,
         "data" => [
@@ -94,7 +104,15 @@ if ($absen) {
             "working_seconds" => AttendanceService::workingSeconds($clockIn, $clockOut, $tanggal),
             "sudah_pulang" => $clockOut !== null,
             "selfie_in_url" => !empty($absen['selfie_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=in' : null,
-            "selfie_out_url" => !empty($absen['selfie_out_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=out' : null
+            "selfie_out_url" => !empty($absen['selfie_out_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=out' : null,
+            "has_second_clock_in" => $hasSecondClockIn,
+            "second_clock_in" => $hasSecondClockIn ? AttendanceService::normalizedTime($absen['second_clock_in']) : null,
+            "second_selfie_url" => !empty($absen['second_selfie_path'])
+                ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in')
+                : null,
+            "second_latitude" => isset($absen['second_latitude']) ? $absen['second_latitude'] : null,
+            "second_longitude" => isset($absen['second_longitude']) ? $absen['second_longitude'] : null,
+            "second_location_name" => isset($absen['second_location_name']) ? $absen['second_location_name'] : null
         ]
     ]);
 } else {
@@ -110,7 +128,13 @@ if ($absen) {
             "working_seconds" => 0,
             "sudah_pulang" => false,
             "selfie_in_url" => null,
-            "selfie_out_url" => null
+            "selfie_out_url" => null,
+            "has_second_clock_in" => false,
+            "second_clock_in" => null,
+            "second_selfie_url" => null,
+            "second_latitude" => null,
+            "second_longitude" => null,
+            "second_location_name" => null
         ]
     ]);
 }

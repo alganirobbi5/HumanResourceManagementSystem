@@ -51,6 +51,31 @@ class AttendanceService
         }
     }
 
+    public static function absoluteSelfieUrl($relative)
+    {
+        if (empty($relative)) {
+            return null;
+        }
+        if (preg_match('#^https?://#i', (string)$relative)) {
+            return (string)$relative;
+        }
+        $https = !empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off';
+        if (!empty($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+            $https = strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https';
+        }
+        $scheme = $https ? 'https' : 'http';
+        $host = isset($_SERVER['HTTP_HOST']) && (string)$_SERVER['HTTP_HOST'] !== ''
+            ? (string)$_SERVER['HTTP_HOST'] : 'localhost';
+        $script = isset($_SERVER['SCRIPT_NAME']) ? (string)$_SERVER['SCRIPT_NAME'] : '';
+        $dir = str_replace('\\', '/', dirname($script));
+        if ($dir === '.' || $dir === '/' || $dir === '') {
+            $dir = '';
+        } else {
+            $dir = '/' . trim($dir, '/');
+        }
+        return $scheme . '://' . $host . $dir . '/' . ltrim((string)$relative, '/');
+    }
+
     public static function storeSelfie($selfie, $tanggal, $employeeId, $prefix, $scope = '')
     {
         if (!is_string($selfie) ||
