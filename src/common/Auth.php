@@ -7,6 +7,7 @@ class Auth
 {
     private static $profile = null;
     private static $resolved = false;
+    private static $currentToken = null;
 
     public static function start()
     {
@@ -15,14 +16,138 @@ class Auth
         }
     }
 
+    private static function ensureTokenTable($db)
+    {
+        try {
+            $db->run('CREATE TABLE IF NOT EXISTS user_tokens (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id INT NOT NULL,
+                token VARCHAR(64) NOT NULL,
+                device_label VARCHAR(120) NULL DEFAULT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_used_at DATETIME NULL DEFAULT NULL,
+                expires_at DATETIME NULL DEFAULT NULL,
+                revoked_at DATETIME NULL DEFAULT NULL,
+                UNIQUE KEY uq_user_tokens_token (token),
+                KEY idx_user_tokens_user (user_id),
+                KEY idx_user_tokens_active (revoked_at, expires_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+        } catch (Exception $e) {
+        }
+    }
+
+    private static function tokenFromHeader()
+    {
+        $header = '';
+        if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
+            $header = $_SERVER['HTTP_AUTHORIZATION'];
+        } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+            $header = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+        }
+        if ($header === '' && function_exists('getallheaders')) {
+            $allHeaders = getallheaders();
+            if (is_array($allHeaders)) {
+                foreach ($allHeaders as $name => $value) {
+                    if (strtolower((string)$name) === 'authorization') {
+                        $header = (string)$value;
+                        break;
+                    }
+                }
+            }
+        }
+        if ($header === '' && isset($_SERVER['HTTP_X_AUTHORIZATION'])) {
+            $header = (string)$_SERVER['HTTP_X_AUTHORIZATION'];
+            if (stripos($header, 'Bearer ') !== 0) {
+                $header = 'Bearer ' . $header;
+            }
+        }
+        if (preg_match('/Bearer\s+(\S+)/', $header, $m)) {
+            return trim((string)$m[1]);
+        }
+        return null;
+    }
+
+    private static function issueApiToken($userId, $deviceLabel = null)
+    {
+        $db = new DBConnection();
+        self::ensureTokenTable($db);
+        $token = bin2hex(random_bytes(32));
+        $label = $deviceLabel !== null ? mb_substr(trim((string)$deviceLabel), 0, 120) : null;
+        try {
+            $db->run(
+                'INSERT INTO user_tokens (user_id, token, device_label, created_at, last_used_at, expires_at, revoked_at)
+                 VALUES (?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 90 DAY), NULL)',
+                array((int)$userId, $token, $label)
+            );
+        } catch (Exception $e) {
+        }
+        try {
+            $db->run('UPDATE users SET api_token = ? WHERE id = ?', array($token, (int)$userId));
+        } catch (Exception $e) {
+        }
+        return $token;
+    }
+
+    private static function revokeApiToken($token)
+    {
+        $token = trim((string)$token);
+        if ($token === '') return;
+        $db = new DBConnection();
+        self::ensureTokenTable($db);
+        try {
+            $db->run('UPDATE user_tokens SET revoked_at = NOW() WHERE token = ? AND revoked_at IS NULL', array($token));
+        } catch (Exception $e) {
+        }
+        try {
+            $db->run('UPDATE users SET api_token = NULL WHERE api_token = ?', array($token));
+        } catch (Exception $e) {
+        }
+    }
+
+    private static function findUserIdByToken($token)
+    {
+        $token = trim((string)$token);
+        if ($token === '') return null;
+        $db = new DBConnection();
+        self::ensureTokenTable($db);
+        try {
+            $row = $db->selectOne(
+                'SELECT ut.user_id
+                 FROM user_tokens ut
+                 INNER JOIN users u ON u.id = ut.user_id
+                 WHERE ut.token = ?
+                   AND ut.revoked_at IS NULL
+                   AND (ut.expires_at IS NULL OR ut.expires_at > NOW())
+                   AND u.is_active = 1
+                 LIMIT 1',
+                array($token)
+            );
+            if ($row && isset($row['user_id'])) {
+                try {
+                    $db->run('UPDATE user_tokens SET last_used_at = NOW() WHERE token = ?', array($token));
+                } catch (Exception $e) {
+                }
+                return (int)$row['user_id'];
+            }
+        } catch (Exception $e) {
+        }
+        // fallback kompatibilitas token lama di kolom users.api_token
+        try {
+            $row = $db->selectOne('SELECT id FROM users WHERE api_token = ? AND is_active = 1', array($token));
+            if ($row && isset($row['id'])) {
+                return (int)$row['id'];
+            }
+        } catch (Exception $e) {
+        }
+        return null;
+    }
+
     public static function login(array $user)
     {
         self::start();
         session_regenerate_id(true);
 
-        $db = new DBConnection();
-        $token = bin2hex(random_bytes(32));
-        $db->run('UPDATE users SET api_token = ? WHERE id = ?', array($token, (int)$user['id']));
+        $token = self::issueApiToken((int)$user['id'], 'web');
 
         $_SESSION['user_id'] = (int)$user['id'];
         $_SESSION['user_role'] = $user['role'];
@@ -31,23 +156,22 @@ class Auth
         $_SESSION['display_name'] = $user['display_name'];
         $_SESSION['api_token'] = $token;
 
-        // Kompatibilitas dengan halaman admin lama (hanya HR yang boleh)
         if ($user['role'] === 'hr') {
             $_SESSION['admin_name'] = $user['display_name'];
         } else {
             unset($_SESSION['admin_name'], $_SESSION['admin_password']);
         }
+        self::$currentToken = $token;
     }
 
     public static function logout()
     {
         self::start();
-        if (!empty($_SESSION['user_id'])) {
+        $token = isset($_SESSION['api_token']) ? (string)$_SESSION['api_token'] : (self::$currentToken !== null ? (string)self::$currentToken : '');
+        if ($token !== '') {
             try {
-                $db = new DBConnection();
-                $db->run('UPDATE users SET api_token = NULL WHERE id = ?', array((int)$_SESSION['user_id']));
+                self::revokeApiToken($token);
             } catch (Exception $e) {
-                // abaikan, sesi tetap dihancurkan
             }
         }
         $_SESSION = array();
@@ -58,6 +182,7 @@ class Auth
         session_destroy();
         self::$profile = null;
         self::$resolved = false;
+        self::$currentToken = null;
     }
 
     /**
@@ -131,68 +256,40 @@ class Auth
     self::$resolved = true;
     self::start();
 
-    // TAMBAHAN: Deteksi login jalur lama (tabel admins)  
-    if (!empty($_SESSION['admin_name']) && empty($_SESSION['user_id'])) {
-        self::$profile = [
-            'id' => 1,
-            'username' => $_SESSION['admin_name'],
-            'role' => 'hr',
-            'display_name' => $_SESSION['admin_name'],
-            'employee_id' => null,
-            'company_id' => isset($_SESSION['company_id']) ? (int)$_SESSION['company_id'] : null,
-            'company_code' => isset($_SESSION['company_code']) ? $_SESSION['company_code'] : null,
-            'company_name' => isset($_SESSION['company_name']) ? $_SESSION['company_name'] : null
-        ];
-        return self::$profile;
-    }
-    
     $userId = null;
-    if (!empty($_SESSION['user_id'])) {
-        $userId = (int)$_SESSION['user_id'];
-    } else {
-        // ... (SISA KODE ASLI TEMAN ANDA DI BAWAH INI BIARKAN SAJA) ...
-        $header = '';
-        if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
-            $header = $_SERVER['HTTP_AUTHORIZATION'];
-        } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
-            $header = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
-        }
-        if ($header === '' && function_exists('getallheaders')) {
-            $allHeaders = getallheaders();
-            if (is_array($allHeaders)) {
-                foreach ($allHeaders as $name => $value) {
-                    if (strtolower((string)$name) === 'authorization') {
-                        $header = (string)$value;
-                        break;
-                    }
-                }
-            }
-        }
-        if ($header === '' && isset($_SERVER['HTTP_X_AUTHORIZATION'])) {
-            $header = (string)$_SERVER['HTTP_X_AUTHORIZATION'];
-            if (stripos($header, 'Bearer ') !== 0) {
-                $header = 'Bearer ' . $header;
-            }
-        }
-        if (preg_match('/Bearer\s+(\S+)/', $header, $m)) {
-            $db = new DBConnection();
-            $row = $db->selectOne('SELECT id FROM users WHERE api_token = ? AND is_active = 1', array($m[1]));
-            if ($row) {
-                $userId = (int)$row['id'];
-            }
+    $bearerToken = self::tokenFromHeader();
+    if ($bearerToken !== null) {
+        $userId = self::findUserIdByToken($bearerToken);
+        if ($userId !== null) {
+            self::$currentToken = $bearerToken;
         }
     }
-    
-    // ... (LANJUTKAN SISA KODE ASLI DI BAWAHNYA) ...
 
-        if (!$userId && !empty($_SESSION['admin_name'])) {
-            $userId = self::legacySessionUpgrade();
-        }
+    if (!$userId && !empty($_SESSION['user_id'])) {
+        $userId = (int)$_SESSION['user_id'];
+    }
 
+    if (!$userId && !empty($_SESSION['admin_name'])) {
+        $userId = self::legacySessionUpgrade();
         if (!$userId) {
-            self::$profile = null;
-            return null;
+            self::$profile = array(
+                'id' => 1,
+                'username' => $_SESSION['admin_name'],
+                'role' => 'hr',
+                'display_name' => $_SESSION['admin_name'],
+                'employee_id' => null,
+                'company_id' => isset($_SESSION['company_id']) ? (int)$_SESSION['company_id'] : null,
+                'company_code' => isset($_SESSION['company_code']) ? $_SESSION['company_code'] : null,
+                'company_name' => isset($_SESSION['company_name']) ? $_SESSION['company_name'] : null
+            );
+            return self::$profile;
         }
+    }
+
+    if (!$userId) {
+        self::$profile = null;
+        return null;
+    }
 
         $db = new DBConnection();
         $companySelect = ', NULL AS company_id, NULL AS company_code, NULL AS company_name';

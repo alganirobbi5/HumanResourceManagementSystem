@@ -276,6 +276,24 @@ if (!empty($data->username) && !empty($data->password)) {
             $responseCompanyCode = $company ? $company['company_code'] : null;
             $responseCompanyName = $company ? $company['company_name'] : null;
             $token = bin2hex(random_bytes(32));
+            try {
+                $pdo->exec('CREATE TABLE IF NOT EXISTS user_tokens (
+                    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    token VARCHAR(64) NOT NULL,
+                    device_label VARCHAR(120) NULL DEFAULT NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    last_used_at DATETIME NULL DEFAULT NULL,
+                    expires_at DATETIME NULL DEFAULT NULL,
+                    revoked_at DATETIME NULL DEFAULT NULL,
+                    UNIQUE KEY uq_user_tokens_token (token),
+                    KEY idx_user_tokens_user (user_id),
+                    KEY idx_user_tokens_active (revoked_at, expires_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+                $pdo->prepare('INSERT INTO user_tokens (user_id, token, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 90 DAY), NULL)')
+                    ->execute(array((int)$user['id'], $token, 'mobile'));
+            } catch (Exception $e) {
+            }
             $stmt2 = $pdo->prepare('UPDATE users SET api_token = ? WHERE id = ?');
             $stmt2->execute([$token, (int)$user['id']]);
 
@@ -346,6 +364,24 @@ if (!empty($data->username) && !empty($data->password)) {
             $token = null;
             if ($userId !== null) {
                 $token = bin2hex(random_bytes(32));
+                try {
+                    $pdo->exec('CREATE TABLE IF NOT EXISTS user_tokens (
+                        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                        user_id INT NOT NULL,
+                        token VARCHAR(64) NOT NULL,
+                        device_label VARCHAR(120) NULL DEFAULT NULL,
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        last_used_at DATETIME NULL DEFAULT NULL,
+                        expires_at DATETIME NULL DEFAULT NULL,
+                        revoked_at DATETIME NULL DEFAULT NULL,
+                        UNIQUE KEY uq_user_tokens_token (token),
+                        KEY idx_user_tokens_user (user_id),
+                        KEY idx_user_tokens_active (revoked_at, expires_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+                    $pdo->prepare('INSERT INTO user_tokens (user_id, token, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 90 DAY), NULL)')
+                        ->execute(array((int)$userId, $token, 'web-admin'));
+                } catch (Exception $e) {
+                }
                 $stmtToken = $pdo->prepare('UPDATE users SET api_token = ? WHERE id = ?');
                 $stmtToken->execute([$token, $userId]);
             }
