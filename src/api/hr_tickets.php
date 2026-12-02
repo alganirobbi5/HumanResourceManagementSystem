@@ -600,7 +600,7 @@ try {
         ));
     }
 
-    if ($action === 'respond' || $action === 'update_status') {
+    if ($action === 'respond' || $action === 'update_status' || $action === 'reply') {
         if (!$isHr) {
             Json::error('Hanya HR yang dapat menanggapi pengajuan', 403);
         }
@@ -687,9 +687,10 @@ try {
         $pdo->rollBack();
     }
     Json::error($e->getMessage(), 500);
-} catch (PDOException $e) {
+} catch (Throwable $e) {
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    Json::error('Gagal memproses pengajuan administrasi', 500);
+    error_log('hr_tickets.php: ' . $e->getMessage());
+    Json::error('Gagal memproses pengajuan administrasi: ' . $e->getMessage(), 500);
 }
