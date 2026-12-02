@@ -1,5 +1,41 @@
 <?php
 
+if (!function_exists('hris_apply_cors')) {
+    function hris_apply_cors()
+    {
+        if (PHP_SAPI === 'cli') {
+            return;
+        }
+        if (!headers_sent()) {
+            $existing = array();
+            foreach (headers_list() as $h) {
+                $p = strpos($h, ':');
+                if ($p !== false) {
+                    $existing[strtolower(trim(substr($h, 0, $p)))] = true;
+                }
+            }
+            $corsHeaders = array(
+                'access-control-allow-origin' => 'Access-Control-Allow-Origin: *',
+                'access-control-allow-methods' => 'Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS',
+                'access-control-allow-headers' => 'Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin',
+                'access-control-max-age' => 'Access-Control-Max-Age: 86400',
+            );
+            foreach ($corsHeaders as $k => $v) {
+                if (!isset($existing[$k])) {
+                    header($v);
+                }
+            }
+        }
+        if (isset($_SERVER['REQUEST_METHOD']) && strtoupper((string)$_SERVER['REQUEST_METHOD']) === 'OPTIONS') {
+            if (!headers_sent()) {
+                http_response_code(200);
+            }
+            exit;
+        }
+    }
+}
+hris_apply_cors();
+
 class DBConnection
 {
     private static $configCache = null;
