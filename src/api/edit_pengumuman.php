@@ -39,8 +39,8 @@ function simpanLampiranUpload($file, $companyId)
         return array('ok' => false, 'message' => 'Gagal mengunggah lampiran');
     }
     $size = isset($file['size']) ? (int)$file['size'] : @filesize($tmp);
-    if ($size <= 0 || $size > 10 * 1024 * 1024) {
-        return array('ok' => false, 'message' => 'Lampiran terlalu besar (maksimal 10 MB)');
+    if ($size <= 0) {
+        return array('ok' => false, 'message' => 'Lampiran tidak valid');
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
     $mimeMap = array(
@@ -430,10 +430,6 @@ try {
 function validateAttachment($value)
 {
     $raw = (string)$value;
-    if (strlen($raw) > 14000000) {
-        return array('ok' => false, 'message' => 'Lampiran terlalu besar');
-    }
-
     $decoded = json_decode($raw, true);
     $dataUrl = $raw;
     if (is_array($decoded)) {
@@ -456,8 +452,8 @@ function validateAttachment($value)
     }
 
     $bytes = base64_decode($payload, true);
-    if ($bytes === false || strlen($bytes) > 10 * 1024 * 1024) {
-        return array('ok' => false, 'message' => 'Isi lampiran tidak valid atau terlalu besar');
+    if ($bytes === false) {
+        return array('ok' => false, 'message' => 'Isi lampiran tidak valid');
     }
 
     return array('ok' => true, 'value' => $raw);
