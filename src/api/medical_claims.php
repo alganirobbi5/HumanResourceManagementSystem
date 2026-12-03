@@ -578,9 +578,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new InvalidArgumentException('claim_id wajib diisi', 422);
             }
             $status = isset($body['status']) ? strtolower(trim((string)$body['status'])) : '';
-            if (!in_array($status, array('approved', 'rejected'), true)) {
-                throw new InvalidArgumentException('Status tidak valid', 422);
+            if (!in_array($status, array('approved', 'rejected', 'hold', 'jeda', 'pending'), true)) {
+                Json::error('Status review tidak valid', 422);
             }
+            if ($status === 'jeda') $status = 'hold';
 
             $pdo->beginTransaction();
             $claim = claimFetchRow($pdo, $id, $companyKeyValue);
@@ -597,8 +598,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $approvedAmount = (float)$body['approved_amount'];
             } elseif ($status === 'approved') {
                 $approvedAmount = (float)$claim['amount'];
-            } else {
+            } elseif ($status === 'rejected') {
                 $approvedAmount = 0.0;
+            } else {
+                $approvedAmount = isset($claim['approved_amount']) && $claim['approved_amount'] !== null
+                    ? (float)$claim['approved_amount'] : 0.0;
             }
             $hrNotes = isset($body['hr_notes']) ? trim((string)$body['hr_notes']) : '';
 
@@ -619,7 +623,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $claim['status'] = $status;
             $claim['approved_amount'] = $approvedAmount;
-            $label = $status === 'approved' ? 'disetujui' : 'ditolak';
+            $label = $status === 'approved' ? 'disetujui' : ($status === 'rejected' ? 'ditolak' : ($status === 'hold' ? 'dijeda' : 'diperbarui'));
             claimNotifyOwner(
                 $pdo,
                 $companyKeyValue,

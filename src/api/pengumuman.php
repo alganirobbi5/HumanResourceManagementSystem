@@ -161,20 +161,23 @@ try {
             : null;
         $row['target_division_id'] = isset($row['target_division_id']) && $row['target_division_id'] !== null ? (int)$row['target_division_id'] : null;
         $row['target_division_name'] = isset($row['target_division_name']) && $row['target_division_name'] !== null ? (string)$row['target_division_name'] : null;
-        // Hindari kirim base64 besar di list; cukup kirim metadata/path.
-        if (isset($row['attachment']) && is_string($row['attachment']) && strlen($row['attachment']) > 50000) {
+        if (isset($row['attachment']) && is_string($row['attachment']) && $row['attachment'] !== '') {
             $att = $row['attachment'];
             $decoded = json_decode($att, true);
             if (is_array($decoded)) {
-                unset($decoded['dataUrl']);
-                $decoded['has_attachment'] = true;
-                $row['attachment'] = json_encode($decoded);
+                $isList = isset($decoded[0]) && is_array($decoded[0]);
+                $items = $isList ? $decoded : array($decoded);
+                $normalized = array();
+                foreach ($items as $item) {
+                    if (!is_array($item)) continue;
+                    $item['has_attachment'] = true;
+                    $normalized[] = $item;
+                }
+                $row['attachment'] = json_encode($isList ? $normalized : (isset($normalized[0]) ? $normalized[0] : null));
+                $row['has_attachment'] = count($normalized) > 0;
             } else {
-                $row['attachment'] = null;
+                $row['has_attachment'] = true;
             }
-            $row['has_attachment'] = true;
-        } elseif (!empty($row['attachment'])) {
-            $row['has_attachment'] = true;
         }
         $nid = (int)$row['id'];
         $targets = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid] : array();

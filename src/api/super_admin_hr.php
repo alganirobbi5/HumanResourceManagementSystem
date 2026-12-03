@@ -208,11 +208,8 @@ try {
             Json::error('Username sudah digunakan', 409);
         }
 
-        $department = $master->firstDepartment($companyId);
-        $designation = $master->firstDesignation($companyId);
-        if ((int)$department <= 0 || (int)$designation <= 0) {
-            Json::error('Data department atau jabatan belum tersedia. Hubungi administrator.', 422);
-        }
+        $department = (int)$master->firstDepartment($companyId);
+        $designation = (int)$master->firstDesignation($companyId);
 
         $hasPasswordColumn = (bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'Password'")->fetch();
         $hasAdminColumn = (bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'admin_id'")->fetch();
@@ -226,7 +223,9 @@ try {
                  VALUES (?, ?, ?, ?, "Male", ?, ?, ?, "", 1, ?, NOW(), ?)'
             )->execute(array(
                 $firstName, $lastName, $username, $password, $email,
-                (int)$department, (int)$designation, 'superadmin', $companyId
+                $department > 0 ? $department : null,
+                $designation > 0 ? $designation : null,
+                'superadmin', $companyId
             ));
             $employeeId = (int)$pdo->lastInsertId();
 
