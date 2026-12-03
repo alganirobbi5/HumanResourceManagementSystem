@@ -43,12 +43,15 @@ class CompanyProfileService
         if (!$this->hasColumn('company_profile', 'logo')) {
             $this->pdo->exec('ALTER TABLE company_profile ADD COLUMN logo LONGTEXT NULL AFTER alamat');
         }
+        if (!$this->hasColumn('company_profile', 'is_location_required')) {
+            $this->pdo->exec('ALTER TABLE company_profile ADD COLUMN is_location_required TINYINT(1) NOT NULL DEFAULT 1 AFTER logo');
+        }
     }
 
     public function rowForCompany($companyId)
     {
         $stmt = $this->pdo->prepare(
-            'SELECT id, company_id, nama_perusahaan, kode_perusahaan, alamat, logo
+            'SELECT id, company_id, nama_perusahaan, kode_perusahaan, alamat, logo, is_location_required
              FROM company_profile WHERE company_id = ? ORDER BY id LIMIT 1'
         );
         $stmt->execute(array((int)$companyId));
@@ -93,5 +96,37 @@ class CompanyProfileService
             return (string)$row['nama_perusahaan'];
         }
         return $fallback;
+    }
+
+    public function isLocationRequired($companyId)
+    {
+        $companyId = (int)$companyId;
+        if ($companyId <= 0) return true;
+        try {
+            $row = $this->rowForCompany($companyId);
+            if (!$row) return true;
+            if (!array_key_exists('is_location_required', $row)) return true;
+            return (int)$row['is_location_required'] === 1;
+        } catch (Throwable $e) {
+            return true;
+        }
+    }
+
+    public function setLocationRequired($companyId, $required)
+    {
+        $companyId = (int)$companyId;
+        $val = $required ? 1 : 0;
+        $row = $this->rowForCompany($companyId);
+        if ($row) {
+            $stmt = $this->pdo->prepare('UPDATE company_profile SET is_location_required = ? WHERE id = ?');
+            $stmt->execute(array($val, (int)$row['id']));
+        } else {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO company_profile (nama_perusahaan, kode_perusahaan, company_id, is_location_required)
+                 VALUES ("", "", ?, ?)'
+            );
+            $stmt->execute(array($companyId, $val));
+        }
+        return $val === 1;
     }
 }

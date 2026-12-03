@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/CompanyMasterService.php';
+require_once __DIR__ . '/../service/CompanyProfileService.php';
 
 $user = Auth::requireApi();
 $isSuperAdmin = Auth::isSuperAdmin();
@@ -139,6 +140,7 @@ function validateLocationInput(array $data, array $existing = null)
     return array($name, $latitude, $longitude, $radius);
 }
 
+$profileService = new CompanyProfileService($pdo);
 try {
     if ($method === 'GET') {
         $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
@@ -146,7 +148,26 @@ try {
         Json::ok('OK', array(
             'data' => $rows,
             'locations' => $rows,
-            'company_id' => $companyId
+            'company_id' => $companyId,
+            'location_required' => $profileService->isLocationRequired($companyId)
+        ));
+    }
+
+    if ($method === 'POST' && $action === 'set_location_required') {
+        if (!$isHr) {
+            Json::error('Hanya HR yang dapat mengubah pengaturan lokasi', 403);
+        }
+        $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
+        $required = isset($data['location_required'])
+            ? filter_var($data['location_required'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE)
+            : null;
+        if ($required === null) {
+            $required = in_array(strtolower((string)(isset($data['location_required']) ? $data['location_required'] : '1')), array('1','true','on','yes','aktif'), true);
+        }
+        $val = $profileService->setLocationRequired($companyId, $required);
+        Json::ok('Pengaturan lokasi berhasil diperbarui', array(
+            'company_id' => $companyId,
+            'location_required' => $val
         ));
     }
 
