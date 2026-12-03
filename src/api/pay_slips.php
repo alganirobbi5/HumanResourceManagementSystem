@@ -16,6 +16,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../common/Attachments.php';
 
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
@@ -325,7 +326,7 @@ function paySlipResolvePeriod(array $body)
     return array('month' => $month, 'year' => $year, 'label' => $names[$month] . ' ' . $year);
 }
 
-function paySlipPrepareRow(array $row)
+function paySlipPrepareRow(array $row, PDO $pdo = null)
 {
     $pick = function ($keys, $default = '') use ($row) {
         foreach ($keys as $key) {
@@ -373,7 +374,10 @@ function paySlipPrepareRow(array $row)
         'file_type' => $ext !== '' ? $ext : null,
         'created_at' => isset($row['created_at']) ? (string)$row['created_at'] : null,
         'updated_at' => isset($row['updated_at']) ? (string)$row['updated_at'] : null,
-        'employee_name' => isset($row['employee_name']) ? (string)$row['employee_name'] : ''
+        'employee_name' => isset($row['employee_name']) ? (string)$row['employee_name'] : '',
+        'attachments' => $pdo !== null
+            ? HrisAttachments::fetch($pdo, 'pay_slip', (int)(isset($row['id']) ? $row['id'] : 0), paySlipAbsoluteUrl(''))
+            : array()
     );
 }
 
@@ -571,6 +575,30 @@ function paySlipResolveFile(array $body)
     return null;
 }
 
+function paySlipResolveFiles(array $body)
+{
+    $files = array();
+    try {
+        $uploads = HrisAttachments::collect();
+    } catch (InvalidArgumentException $e) {
+        throw $e;
+    }
+    foreach ($uploads as $upload) {
+        $bytes = @file_get_contents($upload['tmp']);
+        if ($bytes === false) {
+            continue;
+        }
+        $files[] = paySlipStoreFileBytes($upload['name'], $bytes, $upload['type']);
+    }
+    if (!$files) {
+        $single = paySlipResolveFile($body);
+        if ($single !== null) {
+            $files[] = $single;
+        }
+    }
+    return $files;
+}
+
 function paySlipValidateFields(array $body)
 {
     $sources = array(isset($_POST) && is_array($_POST) ? $_POST : array(), $body);
@@ -736,7 +764,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
         $data = array();
         foreach ($rows as $row) {
-            $data[] = paySlipPrepareRow($row);
+            $data[] = paySlipPrepareRow($row, $pdo);
         }
         Json::ok('OK', array('data' => $data));
     } catch (Throwable $e) {
@@ -761,7 +789,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $body
             );
             $fields = paySlipValidateFields($body);
-            $file = paySlipResolveFile($body);
+            $files = paySlipResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
             $columns = paySlipTableColumns($pdo, 'pay_slips');
             $userId = (int)(isset($user['id']) ? $user['id'] : 0);
             $createdBy = paySlipColumnIsNumeric($columns, 'created_by')
@@ -821,12 +850,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'updated_at' => $now,
             );
             $id = paySlipInsertQuery($pdo, paySlipApplyExistingColumns($pdo, $candidate));
+            HrisAttachments::save($pdo, 'pay_slip', $id, $files);
 
             $row = paySlipFetchRow($pdo, $id, $companyId);
             Json::out(array(
                 'success' => true,
                 'message' => 'Slip gaji berhasil disimpan',
-                'data' => paySlipPrepareRow($row)
+                'data' => paySlipPrepareRow($row, $pdo)
             ), 201);
         }
 
@@ -840,7 +870,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 Json::error('Slip gaji tidak ditemukan', 404);
             }
             $fields = paySlipValidateFields($body);
-            $file = paySlipResolveFile($body);
+            $files = paySlipResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
 
             $candidate = array(
                 'judul' => $fields['judul'],
@@ -876,9 +907,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $params[] = (int)$companyId;
             }
             $pdo->prepare($sql)->execute($params);
+            if ($files) {
+                HrisAttachments::replace($pdo, 'pay_slip', $id, $files);
+            }
 
             $row = paySlipFetchRow($pdo, $id, $companyId);
-            Json::ok('Slip gaji berhasil diperbarui', array('data' => paySlipPrepareRow($row)));
+            Json::ok('Slip gaji berhasil diperbarui', array('data' => paySlipPrepareRow($row, $pdo)));
         }
 
         if ($action === 'delete') {
@@ -897,6 +931,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $params[] = (int)$companyId;
             }
             $pdo->prepare($sql)->execute($params);
+            HrisAttachments::replace($pdo, 'pay_slip', $id, array());
             Json::ok('Slip gaji berhasil dihapus', array('data' => array('id' => $id)));
         }
 
