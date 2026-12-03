@@ -26,34 +26,41 @@ $companyId = Auth::companyId();
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
-    $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
+    $scopeRaw = isset($_GET['scope']) ? $_GET['scope'] : (isset($_GET['mode']) ? $_GET['mode'] : (isset($_GET['view']) ? $_GET['view'] : 'personal'));
+    $scope = strtolower(trim((string)$scopeRaw));
+    if (in_array($scope, array('', 'me', 'mine', 'self', 'personal', 'pribadi'), true)) {
+        $scope = 'personal';
+    }
     $filters = $_GET;
     $status = isset($_GET['status']) ? trim((string)$_GET['status']) : null;
     $tanggal = isset($_GET['tanggal']) ? trim((string)$_GET['tanggal']) : null;
     $isHr = Auth::isHr();
+    $isPrivileged = $isHr || Auth::isSlt() || Auth::isSuperAdmin();
     $isLeader = $leaders->isLeader($userId, $companyId);
     $mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
     $forceSelf = in_array($mineFlag, array('1', 'true', 'yes'), true);
     $employeeId = !empty($user['employee_id']) ? (int)$user['employee_id'] : null;
 
-    if ($scope === 'mine' || $forceSelf) {
-        if ($employeeId === null || $employeeId <= 0) {
-            Json::ok('OK', array('data' => array()));
-        }
-        Json::ok('OK', array('data' => $service->listByEmployee($employeeId, $status, $companyId, $filters)));
+    if ($forceSelf) {
+        $scope = 'personal';
     }
 
-    if ($scope === 'leader' && !$forceSelf) {
+    if ($scope === 'all' || $scope === 'hr') {
+        if (!$isPrivileged) {
+            $scope = 'personal';
+        } else {
+            Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId, $filters)));
+        }
+    }
+
+    if ($scope === 'leader') {
         if (!$isLeader) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
         }
         Json::ok('OK', array('data' => $service->listForLeader($userId, $status, $tanggal, $companyId, $filters)));
     }
 
-    if ($scope === 'all' && ($isHr || $isLeader) && !$forceSelf) {
-        Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId, $filters)));
-    }
-
+    // Default/personal: wajib hanya data akun sendiri, termasuk HR/HRD/Admin.
     if ($employeeId === null || $employeeId <= 0) {
         Json::ok('OK', array('data' => array()));
     }

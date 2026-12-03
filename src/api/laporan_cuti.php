@@ -17,9 +17,18 @@ $isLeader = $leaderService->isLeader(Auth::userId(), $companyId);
 if (!$isHr && !$isLeader) {
     Json::error('Anda tidak memiliki izin melihat daftar pengajuan cuti', 403);
 }
-$scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : '';
+$scopeRaw = isset($_GET['scope']) ? $_GET['scope'] : (isset($_GET['mode']) ? $_GET['mode'] : (isset($_GET['view']) ? $_GET['view'] : 'personal'));
+$scope = strtolower(trim((string)$scopeRaw));
+if (in_array($scope, array('', 'me', 'mine', 'self', 'personal', 'pribadi'), true)) {
+    $scope = 'personal';
+}
 $mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
-$forceSelf = $scope === 'mine' || in_array($mineFlag, array('1', 'true', 'yes'), true);
+$forceSelf = $scope === 'personal' || in_array($mineFlag, array('1', 'true', 'yes'), true);
+$isPrivileged = $isHr || Auth::isSlt() || Auth::isSuperAdmin();
+if (($scope === 'all' || $scope === 'hr') && !$isPrivileged) {
+    $scope = 'personal';
+    $forceSelf = true;
+}
 if ($forceSelf && !(int)(isset($user['employee_id']) ? $user['employee_id'] : 0)) {
     Json::error('Akun ini tidak terhubung ke data karyawan', 400);
 }

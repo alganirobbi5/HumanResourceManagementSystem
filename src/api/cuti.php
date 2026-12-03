@@ -18,9 +18,14 @@ $service = new LeaveService();
 $companyId = Auth::companyId();
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-    $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
+    $scopeRaw = isset($_GET['scope']) ? $_GET['scope'] : (isset($_GET['mode']) ? $_GET['mode'] : (isset($_GET['view']) ? $_GET['view'] : 'personal'));
+    $scope = strtolower(trim((string)$scopeRaw));
+    if (in_array($scope, array('', 'me', 'mine', 'self', 'personal', 'pribadi'), true)) {
+        $scope = 'personal';
+    }
     $filters = $_GET;
     $isHr = Auth::isHr();
+    $isPrivileged = $isHr || Auth::isSlt() || Auth::isSuperAdmin();
     $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
     $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
     $userId = (int)$user['id'];
@@ -35,30 +40,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         'total_pages' => 0
     ));
 
-    if ($scope === 'mine' || $forceSelf) {
-        if ($employeeId === null || $employeeId <= 0) {
-            Json::ok('OK', $emptyResult);
-        }
-        $selfFilters = $filters;
-        $selfFilters['scope'] = 'mine';
-        Json::ok('OK', $service->listLeavesPaged('self', $employeeId, $companyId, $selfFilters, $page, $limit, $isHr));
+    if ($forceSelf) {
+        $scope = 'personal';
     }
 
-    if ($scope === 'leader' && !$forceSelf) {
+    if ($scope === 'all' || $scope === 'hr') {
+        if (!$isPrivileged) {
+            $scope = 'personal';
+        } else {
+            Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
+        }
+    }
+
+    if ($scope === 'leader') {
         if (!$isLeader) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
         }
         Json::ok('OK', $service->listLeavesPaged('leader', $userId, $companyId, $filters, $page, $limit, $isHr));
     }
 
-    if ($scope === 'all' && ($isHr || $isLeader) && !$forceSelf) {
-        Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
-    }
-
+    // Default/personal: wajib hanya data akun sendiri, termasuk HR/HRD/Admin.
     if ($employeeId === null || $employeeId <= 0) {
         Json::ok('OK', $emptyResult);
     }
-    Json::ok('OK', $service->listLeavesPaged('self', $employeeId, $companyId, $filters, $page, $limit, $isHr));
+    $selfFilters = $filters;
+    $selfFilters['scope'] = 'personal';
+    Json::ok('OK', $service->listLeavesPaged('self', $employeeId, $companyId, $selfFilters, $page, $limit, $isHr));
 }
 
 $pemohonEmployeeId = AdminLeaveIdentityService::ensureEmployeeId(

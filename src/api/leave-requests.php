@@ -18,43 +18,13 @@ $isHr = Auth::isHr();
 $leaderUserId = $isHr ? null : ($leaders->isLeader($userId, $companyId) ? $userId : null);
 
 if ($method === 'GET') {
-    $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
+    $scopeRaw = isset($_GET['scope']) ? $_GET['scope'] : (isset($_GET['mode']) ? $_GET['mode'] : (isset($_GET['view']) ? $_GET['view'] : 'personal'));
+    $scope = strtolower(trim((string)$scopeRaw));
+    if (in_array($scope, array('', 'me', 'mine', 'self', 'personal', 'pribadi'), true)) {
+        $scope = 'personal';
+    }
     $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
-
-    if ($scope === 'mine') {
-        if (!$user['employee_id']) {
-            Json::error('Akun ini tidak terhubung ke data karyawan', 400);
-        }
-        Json::ok('OK', $service->mine($user['employee_id'], $page, 10, $companyId));
-    }
-
-    if ($scope === 'leader') {
-        if (!$leaders->isLeader((int)$user['id'], $companyId)) {
-            Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
-        }
-        Json::ok('OK', $service->forLeader((int)$user['id'], $page, 10, $companyId));
-    }
-
-    if ($scope === 'pending') {
-        if (!$isHr && !$leaderUserId) {
-            Json::error('Anda tidak memiliki izin melihat daftar persetujuan cuti', 403);
-        }
-        Json::ok('OK', $service->pending($page, 10, $leaderUserId, $companyId));
-    }
-
-    if ($scope === 'all') {
-        if (!$isHr && !$leaderUserId) {
-            Json::error('Anda tidak memiliki izin melihat seluruh pengajuan cuti', 403);
-        }
-        $filters = array();
-        if (!empty($_GET['status'])) {
-            $filters['status'] = $_GET['status'];
-        }
-        if (!empty($_GET['keyword'])) {
-            $filters['keyword'] = trim($_GET['keyword']);
-        }
-        Json::ok('OK', $service->all($filters, $page, 10, $leaderUserId, $companyId));
-    }
+    $isPrivileged = $isHr || Auth::isSlt() || Auth::isSuperAdmin();
 
     if ($scope === 'detail') {
         $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
@@ -66,12 +36,42 @@ if ($method === 'GET') {
         $isTargetLeader = !empty($row['leader_user_id'])
             && (int)$row['leader_user_id'] === (int)$user['id']
             && $leaders->isLeader((int)$user['id'], $companyId);
-        if (!$isOwner && !$isTargetLeader && $user['role'] !== 'hr') {
+        if (!$isOwner && !$isTargetLeader && !$isPrivileged) {
             Json::error('Anda tidak dapat melihat pengajuan milik karyawan lain', 403);
         }
         Json::ok('OK', array('data' => $row));
     }
 
+    if ($scope === 'leader') {
+        if (!$leaders->isLeader((int)$user['id'], $companyId)) {
+            Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
+        }
+        Json::ok('OK', $service->forLeader((int)$user['id'], $page, 10, $companyId));
+    }
+
+    if ($scope === 'pending') {
+        if (!$isPrivileged && !$leaderUserId) {
+            Json::error('Anda tidak memiliki izin melihat daftar persetujuan cuti', 403);
+        }
+        Json::ok('OK', $service->pending($page, 10, $leaderUserId, $companyId));
+    }
+
+    if ($scope === 'all' || $scope === 'hr') {
+        if (!$isPrivileged && !$leaderUserId) {
+            $scope = 'personal';
+        } else {
+            $filters = array();
+            if (!empty($_GET['status'])) {
+                $filters['status'] = $_GET['status'];
+            }
+            if (!empty($_GET['keyword'])) {
+                $filters['keyword'] = trim($_GET['keyword']);
+            }
+            Json::ok('OK', $service->all($filters, $page, 10, $leaderUserId, $companyId));
+        }
+    }
+
+    // Default/personal: wajib hanya data akun sendiri, termasuk HR/HRD/Admin.
     if (!$user['employee_id']) {
         Json::error('Akun ini tidak terhubung ke data karyawan', 400);
     }
