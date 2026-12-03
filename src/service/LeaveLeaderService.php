@@ -82,7 +82,7 @@ class LeaveLeaderService
         }
     }
 
-    private function employeeJabatanExpr($empAlias = 'e', $desigAlias = 'dg', $leaderAlias = 'll')
+    private function employeeJabatanExpr($empAlias = 'e', $desigAlias = 'dg', $leaderAlias = 'll', $userAlias = 'u')
     {
         $parts = array();
         if ($this->hasColumn('employees', 'jabatan')) $parts[] = 'NULLIF(' . $empAlias . '.jabatan, "")';
@@ -91,6 +91,7 @@ class LeaveLeaderService
         if ($desigAlias !== null && $this->hasColumn('employee_designations', 'title')) $parts[] = 'NULLIF(' . $desigAlias . '.title, "")';
         if ($leaderAlias !== null && $this->hasColumn('leave_leaders', 'jabatan')) $parts[] = 'NULLIF(' . $leaderAlias . '.jabatan, "")';
         if ($leaderAlias !== null && $this->hasColumn('leave_leaders', 'keterangan')) $parts[] = 'NULLIF(' . $leaderAlias . '.keterangan, "")';
+        if ($userAlias !== null) $parts[] = 'NULLIF(' . $userAlias . '.role, "")';
         $parts[] = '""';
         return 'COALESCE(' . implode(', ', $parts) . ')';
     }
