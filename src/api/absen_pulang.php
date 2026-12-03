@@ -12,13 +12,20 @@ require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApi();
-$employee_id = $user['employee_id'];
-$locationService = new AttendanceLocationService(DBConnection::pdo());
+$pdo = DBConnection::pdo();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$locationService = new AttendanceLocationService($pdo);
 $companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
+try {
+    AttendanceService::ensureAttendanceSchema($pdo);
+    $employee_id = AttendanceService::resolveEmployeeId($user, $companyId, $pdo);
+} catch (Throwable $e) {
+    Json::error('Gagal menyiapkan data absensi: ' . $e->getMessage(), 500);
+}
 
 $data = Json::readRequest();
 
-$isHrAdmin = !$employee_id && (isset($user['role']) && $user['role'] === 'hr') && Auth::adminId() !== null;
+$isHrAdmin = !$employee_id && AttendanceService::isPrivileged($user) && Auth::adminId() !== null;
 if ($isHrAdmin) {
     require_once __DIR__ . '/../service/AdminAttendanceService.php';
     $waktuLokal = isset($data['waktu_lokal']) && $data['waktu_lokal'] !== ''
@@ -88,9 +95,6 @@ $lng = $checkedLocation['longitude'];
 $tanggal = Config::companyToday();
 $waktu_sekarang = Config::companyNow()->format('H:i:s');
 
-$pdo = DBConnection::pdo();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
 $selfieColumn = '';
 foreach (array('selfie_path', 'selfie_out_path') as $column) {
     $check = $pdo->query("SHOW COLUMNS FROM attendances LIKE '" . $column . "'");
@@ -126,12 +130,17 @@ $diff = $clock_in->diff($clock_out);
 $total_jam = $diff->h + ($diff->i / 60);
 $working_seconds = max(0, $clock_out->getTimestamp() - $clock_in->getTimestamp());
 
-$selfie = AttendanceService::storeSelfie(
-    isset($data['selfie']) ? $data['selfie'] : null,
-    $tanggal,
-    $employee_id,
-    'selfie_out'
-);
+try {
+    $selfie = AttendanceService::storeSelfie(
+        isset($data['selfie']) ? $data['selfie'] : null,
+        $tanggal,
+        $employee_id,
+        'selfie_out'
+    );
+} catch (Throwable $e) {
+    error_log('[absen_pulang] selfie: ' . $e->getMessage());
+    Json::error('Gagal mengunggah foto absen pulang: ' . $e->getMessage(), 422);
+}
 
 $updates = array('clock_out = ?', 'total_work = ?');
 $values = array($waktu_sekarang, $total_jam);
@@ -150,8 +159,13 @@ if ($companyId !== null) {
     $updateSql .= ' AND company_id = ?';
     $values[] = (int)$companyId;
 }
-$update = $pdo->prepare($updateSql);
-$update->execute($values);
+try {
+    $update = $pdo->prepare($updateSql);
+    $update->execute($values);
+} catch (Throwable $e) {
+    error_log('[absen_pulang] update: ' . $e->getMessage());
+    Json::error('Gagal menyimpan absen pulang: ' . $e->getMessage(), 500);
+}
 
 try {
     require_once __DIR__ . '/../service/NotificationService.php';

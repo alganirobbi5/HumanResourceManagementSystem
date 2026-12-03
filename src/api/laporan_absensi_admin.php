@@ -16,8 +16,14 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/AttendanceSchema.php';
 require_once __DIR__ . '/../service/AttendanceService.php';
 
-$user = Auth::requireApiAdmin();
+$user = Auth::requireApi();
+if (!AttendanceService::isPrivileged($user)) {
+    Json::error('Akses ditolak', 403);
+}
 $adminId = Auth::adminId();
+if ($adminId === null) {
+    Json::error('Identitas Admin HR tidak tersedia', 403);
+}
 $companyId = Auth::companyId();
 
 $tanggal = isset($_GET['date']) ? trim((string)$_GET['date']) : '';
@@ -166,8 +172,11 @@ try {
             'longitude' => $kolomLngMasuk ? $row['longitude_masuk'] : null,
             'selfie_in_url' => $selfieMasuk,
             'selfie_out_url' => $selfiePulang,
-            'has_second_clock_in' => in_array('second_clock_in', $kolomAbsenKedua, true)
-                && !empty($row['second_clock_in']),
+            'selfie_url' => $selfieMasuk,
+            'checkout_selfie_url' => $selfiePulang,
+            'pulang_selfie_url' => $selfiePulang,
+            'has_second_clock_in' => (in_array('second_clock_in', $kolomAbsenKedua, true) && !empty($row['second_clock_in']))
+                || (in_array('second_selfie_path', $kolomAbsenKedua, true) && !empty($row['second_selfie_path'])),
             'second_clock_in' => in_array('second_clock_in', $kolomAbsenKedua, true)
                 && !empty($row['second_clock_in'])
                     ? (preg_match('/^\d{4}-\d{2}-\d{2}/', (string)$row['second_clock_in'])

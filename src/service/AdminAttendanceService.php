@@ -54,7 +54,10 @@ class AdminAttendanceService
 
         $clockIn = $row ? AttendanceService::normalizedTime($row['waktu_masuk']) : null;
         $clockOut = $row ? AttendanceService::normalizedTime($row['waktu_pulang']) : null;
-        $hasSecondClockIn = $row && !empty($row['second_clock_in']);
+        $hasSecondClockIn = $row && (!empty($row['second_clock_in']) || !empty($row['second_selfie_path']));
+        $selfieIn = $row && !empty($row['selfie_masuk']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin') : null;
+        $selfieOut = $row && !empty($row['selfie_pulang']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin') : null;
+        $secondSelfie = $row && !empty($row['second_selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin') : null;
         return array(
             'id' => $row ? (int)$row['id'] : null,
             'tanggal' => $tanggal,
@@ -65,15 +68,14 @@ class AdminAttendanceService
             'jam_pulang' => $clockOut,
             'clock_out' => $clockOut,
             'working_seconds' => AttendanceService::workingSeconds($clockIn, $clockOut, $tanggal),
-            'selfie_in_url' => $row && !empty($row['selfie_masuk'])
-                ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
-            'selfie_out_url' => $row && !empty($row['selfie_pulang'])
-                ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
+            'selfie_in_url' => $selfieIn,
+            'selfie_out_url' => $selfieOut,
+            'selfie_url' => $selfieIn,
+            'checkout_selfie_url' => $selfieOut,
+            'pulang_selfie_url' => $selfieOut,
             'has_second_clock_in' => $hasSecondClockIn,
-            'second_clock_in' => $hasSecondClockIn ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
-            'second_selfie_url' => $row && !empty($row['second_selfie_path'])
-                ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
-                : null,
+            'second_clock_in' => $row && !empty($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+            'second_selfie_url' => $secondSelfie,
             'second_latitude' => $row && isset($row['second_latitude']) ? $row['second_latitude'] : null,
             'second_longitude' => $row && isset($row['second_longitude']) ? $row['second_longitude'] : null,
             'second_location_name' => $row && isset($row['second_location_name']) ? $row['second_location_name'] : null,

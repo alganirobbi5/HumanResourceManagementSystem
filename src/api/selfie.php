@@ -12,6 +12,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../common/AttendanceSchema.php';
+require_once __DIR__ . '/../service/AttendanceService.php';
 
 date_default_timezone_set('Asia/Jakarta');
 
@@ -39,16 +41,22 @@ if ($isSecondRequest && $method === 'POST') {
     require_once __DIR__ . '/../service/AttendanceService.php';
     require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
-    $employeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
-    if (!$employeeId) {
-        Json::error('Akun ini tidak terhubung ke data karyawan', 400);
-    }
-
     $payload = Json::readRequest();
     $today = date('Y-m-d');
     $tanggal = $today;
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $locationBootstrap = new AttendanceLocationService($pdo);
+    $companyIdBootstrap = $locationBootstrap->resolveCompanyId(Auth::companyId(), $user);
+    try {
+        AttendanceService::ensureAttendanceSchema($pdo);
+        $employeeId = AttendanceService::resolveEmployeeId($user, $companyIdBootstrap, $pdo);
+    } catch (Throwable $e) {
+        Json::error('Gagal menyiapkan data absensi: ' . $e->getMessage(), 500);
+    }
+    if (!$employeeId) {
+        Json::error('Akun ini tidak terhubung ke data karyawan', 400);
+    }
 
     AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
     $available = AttendanceSchema::availableSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
@@ -93,12 +101,17 @@ if ($isSecondRequest && $method === 'POST') {
         Json::error('Koordinat GPS berada di luar rentang yang valid', 422);
     }
 
-    $selfie = AttendanceService::storeSelfie(
-        isset($payload['selfie']) ? $payload['selfie'] : null,
-        $tanggal,
-        $employeeId,
-        'second_selfie'
-    );
+    try {
+        $selfie = AttendanceService::storeSelfie(
+            isset($payload['selfie']) ? $payload['selfie'] : null,
+            $tanggal,
+            $employeeId,
+            'second_selfie'
+        );
+    } catch (Throwable $e) {
+        error_log('[selfie] second selfie: ' . $e->getMessage());
+        Json::error('Gagal mengunggah foto absen kedua: ' . $e->getMessage(), 422);
+    }
     if (!$selfie) {
         Json::error('Foto selfie absen kedua wajib diunggah', 422);
     }
@@ -134,9 +147,14 @@ if ($isSecondRequest && $method === 'POST') {
         $updateSql .= ' AND company_id = ?';
         $values[] = (int)$companyId;
     }
-    $update = $pdo->prepare($updateSql);
-    if (!$update->execute($values) || $update->rowCount() === 0) {
-        Json::error('Gagal menyimpan absen kedua', 500);
+    try {
+        $update = $pdo->prepare($updateSql);
+        if (!$update->execute($values) || $update->rowCount() === 0) {
+            Json::error('Gagal menyimpan absen kedua', 500);
+        }
+    } catch (Throwable $e) {
+        error_log('[selfie] second update: ' . $e->getMessage());
+        Json::error('Gagal menyimpan absen kedua: ' . $e->getMessage(), 500);
     }
 
     $relativeUrl = 'selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in';
@@ -174,7 +192,7 @@ if ($scope !== 'admin') {
 $db = new DBConnection();
 
 if ($scope === 'admin') {
-    if (!isset($user['role']) || $user['role'] !== 'hr') {
+    if (!AttendanceService::isPrivileged($user)) {
         Json::error('Anda tidak berwenang membuka foto ini', 403);
     }
     if ($type === 'second_clock_in') {
@@ -253,9 +271,10 @@ if ($scope === 'admin') {
     if (!$row || empty($row['selfie_path'])) {
         Json::error('Foto absensi tidak ditemukan', 404);
     }
-    $isOwner = $row['employee_id'] == $user['employee_id'];
+    $viewerEmployeeId = AttendanceService::resolveEmployeeId($user, $companyId, DBConnection::pdo(), false);
+    $isOwner = $row['employee_id'] == $viewerEmployeeId || $row['employee_id'] == $user['employee_id'];
     $isSameCompany = $companyId === null || (isset($row['company_id']) && (int)$row['company_id'] === $companyId);
-    if (!$isOwner && ($user['role'] !== 'hr' || !$isSameCompany)) {
+    if (!$isOwner && (!AttendanceService::isPrivileged($user) || !$isSameCompany)) {
         Json::error('Anda tidak berwenang membuka foto ini', 403);
     }
 }

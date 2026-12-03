@@ -2,6 +2,8 @@
 
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../common/Auth.php';
+require_once __DIR__ . '/../common/AttendanceSchema.php';
 require_once __DIR__ . '/AttendanceLocationService.php';
 
 class AttendanceService
@@ -11,6 +13,500 @@ class AttendanceService
     public function __construct(DBConnection $db = null)
     {
         $this->db = $db ?: new DBConnection();
+    }
+
+    public static function tableColumns($table, PDO $pdo = null)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        $columns = array();
+        try {
+            $stmt = $pdo->query('SHOW COLUMNS FROM `' . str_replace('`', '', $table) . '`');
+            if (!$stmt) {
+                return $columns;
+            }
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                if (isset($row['Field'])) {
+                    $columns[(string)$row['Field']] = $row;
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('[AttendanceService] show columns ' . $table . ': ' . $e->getMessage());
+        }
+        return $columns;
+    }
+
+    public static function safeColumnDefault(array $column)
+    {
+        $type = strtolower(trim((string)(isset($column['Type']) ? $column['Type'] : '')));
+        if (strpos($type, 'enum') === 0 || strpos($type, 'set') === 0) {
+            if (preg_match("/'([^']*)'/", $type, $match)) {
+                return $match[1];
+            }
+            return '';
+        }
+        if (preg_match('/\b(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit)\b/', $type)) {
+            return 0;
+        }
+        if (strpos($type, 'timestamp') === 0 || strpos($type, 'datetime') === 0) {
+            return '1970-01-01 00:00:01';
+        }
+        if (strpos($type, 'date') === 0) {
+            return '1970-01-01';
+        }
+        if (strpos($type, 'time') === 0) {
+            return '00:00:00';
+        }
+        if (strpos($type, 'year') === 0) {
+            return 1970;
+        }
+        return '';
+    }
+
+    public static function ensureAttendanceSchema(PDO $pdo = null)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        foreach (array(AttendanceSchema::EMPLOYEE_TABLE, AttendanceSchema::ADMIN_TABLE) as $table) {
+            try {
+                $exists = $pdo->query("SHOW TABLES LIKE '" . $table . "'");
+                if (!$exists || !$exists->fetchColumn()) {
+                    continue;
+                }
+            } catch (Throwable $e) {
+                continue;
+            }
+            $columns = self::tableColumns($table, $pdo);
+            if ($table === AttendanceSchema::EMPLOYEE_TABLE) {
+                $extraColumns = array(
+                    'shift_id' => 'INT NOT NULL DEFAULT 0',
+                    'location_id' => 'INT NOT NULL DEFAULT 0',
+                    'notes' => 'VARCHAR(500) NOT NULL DEFAULT ""',
+                );
+                foreach ($extraColumns as $column => $definition) {
+                    if (isset($columns[$column])) {
+                        continue;
+                    }
+                    try {
+                        $pdo->exec('ALTER TABLE `' . $table . '` ADD COLUMN `' . $column . '` ' . $definition);
+                        $columns[$column] = array('Type' => $definition, 'Null' => 'NO', 'Default' => '0', 'Extra' => '');
+                    } catch (Throwable $e) {
+                        error_log('[AttendanceService] add ' . $table . '.' . $column . ': ' . $e->getMessage());
+                    }
+                }
+            }
+            foreach ($columns as $name => $column) {
+                if ($name === 'id') {
+                    continue;
+                }
+                $null = strtoupper(trim((string)(isset($column['Null']) ? $column['Null'] : '')));
+                $default = isset($column['Default']) ? $column['Default'] : null;
+                $extra = strtolower((string)(isset($column['Extra']) ? $column['Extra'] : ''));
+                if ($null !== 'NO' || $default !== null || strpos($extra, 'auto_increment') !== false) {
+                    continue;
+                }
+                try {
+                    $value = self::safeColumnDefault($column);
+                    $literal = is_int($value) ? (string)$value : $pdo->quote((string)$value);
+                    $sql = 'ALTER TABLE `' . $table . '` MODIFY COLUMN `' . $name . '` '
+                        . (isset($column['Type']) ? (string)$column['Type'] : 'VARCHAR(255)')
+                        . ' NOT NULL DEFAULT ' . $literal;
+                    if (strpos($extra, 'on update current_timestamp') !== false) {
+                        $sql .= ' ON UPDATE CURRENT_TIMESTAMP';
+                    }
+                    $pdo->exec($sql);
+                } catch (Throwable $e) {
+                    error_log('[AttendanceService] default ' . $table . '.' . $name . ': ' . $e->getMessage());
+                }
+            }
+        }
+        require_once __DIR__ . '/../common/AttendanceSchema.php';
+        AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+    }
+
+    public static function isPrivileged(array $user)
+    {
+        $role = strtolower(trim((string)(isset($user['role']) ? $user['role'] : '')));
+        if (in_array($role, array('hr', 'hrd', 'admin', 'super_admin', 'slt'), true)) {
+            return true;
+        }
+        try {
+            if (class_exists('Auth') && (Auth::isHr() || Auth::isSuperAdmin() || Auth::isSlt())) {
+                return true;
+            }
+        } catch (Throwable $e) {
+        }
+        return false;
+    }
+
+    public static function employeeExists(PDO $pdo, $employeeId, $companyId = null)
+    {
+        $employeeId = (int)$employeeId;
+        if ($employeeId <= 0) {
+            return false;
+        }
+        $columns = self::tableColumns('employees', $pdo);
+        if (!$columns) {
+            return false;
+        }
+        $sql = 'SELECT id FROM employees WHERE id = ?';
+        $params = array($employeeId);
+        if ($companyId !== null && isset($columns['company_id'])) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        try {
+            $stmt = $pdo->prepare($sql . ' LIMIT 1');
+            $stmt->execute($params);
+            return (bool)$stmt->fetch();
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    public static function attendanceContext($companyId, PDO $pdo = null)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        $context = array('shift_id' => 0, 'location_id' => 0);
+        if ($companyId === null || (int)$companyId <= 0) {
+            return $context;
+        }
+        try {
+            $shiftColumns = self::tableColumns('shifts', $pdo);
+            if ($shiftColumns) {
+                $sql = 'SELECT id FROM shifts WHERE 1 = 1';
+                $params = array();
+                if (isset($shiftColumns['company_id'])) {
+                    $sql .= ' AND company_id = ?';
+                    $params[] = (int)$companyId;
+                }
+                if (isset($shiftColumns['status'])) {
+                    $sql .= ' AND status = 1';
+                }
+                $sql .= ' ORDER BY id LIMIT 1';
+                $stmt = $pdo->prepare($sql);
+                $stmt->execute($params);
+                $value = $stmt->fetchColumn();
+                if ($value !== false) {
+                    $context['shift_id'] = (int)$value;
+                }
+            }
+        } catch (Throwable $e) {
+        }
+        try {
+            $locationColumns = self::tableColumns('office_locations', $pdo);
+            if ($locationColumns && isset($locationColumns['company_id'])) {
+                $stmt = $pdo->prepare('SELECT id FROM office_locations WHERE company_id = ? ORDER BY id LIMIT 1');
+                $stmt->execute(array((int)$companyId));
+                $value = $stmt->fetchColumn();
+                if ($value !== false) {
+                    $context['location_id'] = (int)$value;
+                }
+            }
+        } catch (Throwable $e) {
+        }
+        return $context;
+    }
+
+    private static function firstMasterId(PDO $pdo, $table, $companyId)
+    {
+        $columns = self::tableColumns($table, $pdo);
+        if (!$columns || !isset($columns['id'])) {
+            return 0;
+        }
+        try {
+            $sql = 'SELECT id FROM `' . str_replace('`', '', $table) . '` WHERE 1 = 1';
+            $params = array();
+            if (isset($columns['company_id']) && $companyId !== null) {
+                $sql .= ' AND company_id = ?';
+                $params[] = (int)$companyId;
+            }
+            if (isset($columns['status'])) {
+                $sql .= ' AND status = 1';
+            }
+            $sql .= ' ORDER BY id LIMIT 1';
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
+            $value = $stmt->fetchColumn();
+            return $value !== false ? (int)$value : 0;
+        } catch (Throwable $e) {
+            return 0;
+        }
+    }
+
+    public static function createEmployeeProfile(array $user, $companyId, PDO $pdo = null)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        if ($companyId === null || (int)$companyId <= 0) {
+            return 0;
+        }
+        $columns = self::tableColumns('employees', $pdo);
+        if (!$columns) {
+            return 0;
+        }
+        $userId = (int)(isset($user['id']) ? $user['id'] : 0);
+        $username = trim((string)(isset($user['username']) ? $user['username'] : ''));
+        if ($username === '') {
+            $username = 'hr_user_' . ($userId > 0 ? $userId : date('YmdHis'));
+        }
+        $base = substr($username, 0, 20);
+        $candidate = $base;
+        $suffix = 1;
+        while (self::employeeUsernameTaken($pdo, $candidate, $columns, $userId)) {
+            $candidate = substr($base, 0, 17) . '_' . $suffix;
+            $suffix++;
+        }
+        $displayName = trim((string)(isset($user['display_name']) ? $user['display_name'] : ''));
+        if ($displayName === '') {
+            $displayName = trim(trim((string)(isset($user['first_name']) ? $user['first_name'] : ''))
+                . ' ' . trim((string)(isset($user['last_name']) ? $user['last_name'] : '')));
+        }
+        if ($displayName === '') {
+            $displayName = $username;
+        }
+        $parts = preg_split('/\s+/', $displayName, 2);
+        $firstName = substr($parts[0], 0, 30);
+        $lastName = isset($parts[1]) ? substr($parts[1], 0, 30) : 'HR';
+        if ($lastName === '') {
+            $lastName = 'HR';
+        }
+
+        $email = trim((string)(isset($user['email']) ? $user['email'] : ''));
+        if ($email === '' && $userId > 0) {
+            try {
+                $userColumns = self::tableColumns('users', $pdo);
+                if (isset($userColumns['email'])) {
+                    $stmt = $pdo->prepare('SELECT email FROM users WHERE id = ? LIMIT 1');
+                    $stmt->execute(array($userId));
+                    $email = trim((string)$stmt->fetchColumn());
+                }
+            } catch (Throwable $e) {
+            }
+        }
+        $email = substr($email, 0, 30);
+        $phone = substr((string)(isset($user['phone']) ? $user['phone'] : ''), 0, 15);
+        $gender = 'L';
+        if (isset($columns['gender'])
+            && strpos(strtolower((string)$columns['gender']['Type']), 'enum') === 0) {
+            $gender = (string)self::safeColumnDefault($columns['gender']);
+        }
+
+        $context = self::attendanceContext($companyId, $pdo);
+        $designationTable = self::tableColumns('employee_designations', $pdo)
+            ? 'employee_designations' : 'designations';
+        $departmentId = self::firstMasterId($pdo, 'departments', $companyId);
+        $designationId = self::firstMasterId($pdo, $designationTable, $companyId);
+        $candidateValues = array(
+            'first_name' => $firstName,
+            'last_name' => $lastName,
+            'user_name' => $candidate,
+            'username' => $candidate,
+            'email' => $email,
+            'mobile_no' => $phone,
+            'phone' => $phone,
+            'gender' => $gender,
+            'password' => substr(md5((string)$candidate . (string)$userId), 0, 20),
+            'status' => 1,
+            'company_id' => (int)$companyId,
+            'user_id' => $userId > 0 ? $userId : null,
+            'shift_id' => $context['shift_id'],
+            'location_id' => $context['location_id'],
+            'create_by' => $username,
+            'created_by' => $userId > 0 ? $userId : null,
+            'create_date' => date('Y-m-d H:i:s'),
+            'created_date' => date('Y-m-d H:i:s'),
+            'created_at' => date('Y-m-d H:i:s'),
+            'position_name' => 'HR',
+            'designation_id' => $designationId,
+            'department_id' => $departmentId,
+        );
+        $values = array();
+        foreach ($candidateValues as $column => $value) {
+            if (!isset($columns[$column])) {
+                continue;
+            }
+            if ($value === null && strtoupper(trim((string)(isset($columns[$column]['Null']) ? $columns[$column]['Null'] : ''))) === 'NO') {
+                $value = self::safeColumnDefault($columns[$column]);
+            }
+            $values[$column] = $value;
+        }
+        foreach ($columns as $column => $meta) {
+            if ($column === 'id' || isset($values[$column])) {
+                continue;
+            }
+            $null = strtoupper(trim((string)(isset($meta['Null']) ? $meta['Null'] : '')));
+            $default = isset($meta['Default']) ? $meta['Default'] : null;
+            $extra = strtolower((string)(isset($meta['Extra']) ? $meta['Extra'] : ''));
+            if ($null !== 'NO' || $default !== null || strpos($extra, 'auto_increment') !== false) {
+                continue;
+            }
+            $values[$column] = self::safeColumnDefault($meta);
+        }
+        $names = array();
+        foreach (array_keys($values) as $column) {
+            $names[] = '`' . $column . '`';
+        }
+        $sql = 'INSERT INTO employees (' . implode(', ', $names) . ') VALUES ('
+            . implode(', ', array_fill(0, count($values), '?')) . ')';
+        try {
+            $pdo->prepare($sql)->execute(array_values($values));
+        } catch (Throwable $e) {
+            error_log('[AttendanceService] auto employee profile: ' . $e->getMessage());
+            return 0;
+        }
+        $employeeId = (int)$pdo->lastInsertId();
+        if ($employeeId > 0 && $userId > 0) {
+            try {
+                $userColumns = self::tableColumns('users', $pdo);
+                if (isset($userColumns['employee_id'])) {
+                    $pdo->prepare('UPDATE users SET employee_id = ? WHERE id = ?')
+                        ->execute(array($employeeId, $userId));
+                }
+            } catch (Throwable $e) {
+                error_log('[AttendanceService] link user: ' . $e->getMessage());
+            }
+        }
+        return $employeeId;
+    }
+
+    private static function employeeUsernameTaken(PDO $pdo, $username, array $columns, $userId)
+    {
+        try {
+            if (isset($columns['user_name'])) {
+                $stmt = $pdo->prepare('SELECT id FROM employees WHERE user_name = ? LIMIT 1');
+                $stmt->execute(array($username));
+                if ($stmt->fetch()) {
+                    return true;
+                }
+            }
+            if ($userId > 0) {
+                $userColumns = self::tableColumns('users', $pdo);
+                if (isset($userColumns['username'])) {
+                    $stmt = $pdo->prepare('SELECT id FROM users WHERE username = ? AND id <> ? LIMIT 1');
+                    $stmt->execute(array($username, $userId));
+                    if ($stmt->fetch()) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+        }
+        return false;
+    }
+
+    public static function resolveEmployeeId(array $user, $companyId = null, PDO $pdo = null, $autoCreate = true)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        $employeeId = (int)(isset($user['employee_id']) ? $user['employee_id'] : 0);
+        if ($employeeId > 0 && self::employeeExists($pdo, $employeeId, $companyId)) {
+            return $employeeId;
+        }
+
+        $userId = (int)(isset($user['id']) ? $user['id'] : 0);
+        $columns = self::tableColumns('employees', $pdo);
+        $companyFilter = ($companyId !== null && isset($columns['company_id'])) ? ' AND company_id = ?' : '';
+        if ($userId > 0 && isset($columns['user_id'])) {
+            try {
+                $params = array($userId);
+                if ($companyFilter !== '') {
+                    $params[] = (int)$companyId;
+                }
+                $stmt = $pdo->prepare('SELECT id FROM employees WHERE user_id = ?' . $companyFilter . ' LIMIT 1');
+                $stmt->execute($params);
+                $found = (int)$stmt->fetchColumn();
+                if ($found > 0) {
+                    return $found;
+                }
+            } catch (Throwable $e) {
+            }
+        }
+        if ($userId > 0) {
+            try {
+                $userColumns = self::tableColumns('users', $pdo);
+                if (isset($userColumns['employee_id'])) {
+                    $stmt = $pdo->prepare('SELECT employee_id FROM users WHERE id = ? LIMIT 1');
+                    $stmt->execute(array($userId));
+                    $found = (int)$stmt->fetchColumn();
+                    if ($found > 0 && self::employeeExists($pdo, $found, $companyId)) {
+                        return $found;
+                    }
+                }
+            } catch (Throwable $e) {
+            }
+        }
+        $email = trim((string)(isset($user['email']) ? $user['email'] : ''));
+        if ($email === '' && $userId > 0) {
+            try {
+                $userColumns = self::tableColumns('users', $pdo);
+                if (isset($userColumns['email'])) {
+                    $stmt = $pdo->prepare('SELECT email FROM users WHERE id = ? LIMIT 1');
+                    $stmt->execute(array($userId));
+                    $email = trim((string)$stmt->fetchColumn());
+                }
+            } catch (Throwable $e) {
+            }
+        }
+        if ($email !== '' && isset($columns['email'])) {
+            try {
+                $params = array($email);
+                if ($companyFilter !== '') {
+                    $params[] = (int)$companyId;
+                }
+                $stmt = $pdo->prepare('SELECT id FROM employees WHERE email = ?' . $companyFilter . ' LIMIT 1');
+                $stmt->execute($params);
+                $found = (int)$stmt->fetchColumn();
+                if ($found > 0) {
+                    return $found;
+                }
+            } catch (Throwable $e) {
+            }
+        }
+        if ($autoCreate && self::isPrivileged($user)) {
+            return self::createEmployeeProfile($user, $companyId, $pdo);
+        }
+        return 0;
+    }
+
+    public static function insertAttendance(PDO $pdo, array $values, $companyId = null)
+    {
+        self::ensureAttendanceSchema($pdo);
+        $columns = self::tableColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+        $defaults = array(
+            'shift_id' => 0,
+            'location_id' => 0,
+            'notes' => '',
+            'second_selfie_url' => '',
+            'checkout_selfie_url' => '',
+        );
+        $candidate = array_merge($defaults, self::attendanceContext($companyId, $pdo), $values);
+        $use = array();
+        foreach ($candidate as $column => $value) {
+            if (!isset($columns[$column])) {
+                continue;
+            }
+            if ($value === null && strtoupper(trim((string)(isset($columns[$column]['Null']) ? $columns[$column]['Null'] : ''))) === 'NO') {
+                $value = self::safeColumnDefault($columns[$column]);
+            }
+            $use[$column] = $value;
+        }
+        foreach ($columns as $column => $meta) {
+            if ($column === 'id' || isset($use[$column])) {
+                continue;
+            }
+            $null = strtoupper(trim((string)(isset($meta['Null']) ? $meta['Null'] : '')));
+            $default = isset($meta['Default']) ? $meta['Default'] : null;
+            $extra = strtolower((string)(isset($meta['Extra']) ? $meta['Extra'] : ''));
+            if ($null !== 'NO' || $default !== null || strpos($extra, 'auto_increment') !== false) {
+                continue;
+            }
+            $use[$column] = self::safeColumnDefault($meta);
+        }
+        $names = array();
+        foreach (array_keys($use) as $column) {
+            $names[] = '`' . $column . '`';
+        }
+        $sql = 'INSERT INTO ' . AttendanceSchema::EMPLOYEE_TABLE . ' (' . implode(', ', $names) . ') VALUES ('
+            . implode(', ', array_fill(0, count($use), '?')) . ')';
+        $pdo->prepare($sql)->execute(array_values($use));
+        return (int)$pdo->lastInsertId();
     }
 
     private function deletedFilter($alias = '')

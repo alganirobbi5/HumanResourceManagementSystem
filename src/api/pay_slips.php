@@ -53,6 +53,61 @@ function paySlipHasColumn(PDO $pdo, $table, $column)
     }
 }
 
+function paySlipTableColumns(PDO $pdo, $table)
+{
+    $columns = array();
+    try {
+        $stmt = $pdo->query('SHOW COLUMNS FROM `' . str_replace('`', '', $table) . '`');
+        if (!$stmt) {
+            return $columns;
+        }
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if (isset($row['Field'])) {
+                $columns[(string)$row['Field']] = $row;
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('pay_slips.php show columns ' . $table . ': ' . $e->getMessage());
+    }
+    return $columns;
+}
+
+function paySlipColumnIsNumeric(array $columns, $name)
+{
+    if (!isset($columns[$name])) {
+        return false;
+    }
+    $type = strtolower((string)(isset($columns[$name]['Type']) ? $columns[$name]['Type'] : ''));
+    return (bool)preg_match('/\b(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit)\b/', $type);
+}
+
+function paySlipSafeDefault(array $column)
+{
+    $type = strtolower(trim((string)(isset($column['Type']) ? $column['Type'] : '')));
+    if (strpos($type, 'enum') === 0 || strpos($type, 'set') === 0) {
+        if (preg_match("/'([^']*)'/", $type, $match)) {
+            return $match[1];
+        }
+        return '';
+    }
+    if (paySlipColumnIsNumeric(array('x' => $column), 'x')) {
+        return 0;
+    }
+    if (strpos($type, 'timestamp') === 0 || strpos($type, 'datetime') === 0) {
+        return '1970-01-01 00:00:01';
+    }
+    if (strpos($type, 'date') === 0) {
+        return '1970-01-01';
+    }
+    if (strpos($type, 'time') === 0) {
+        return '00:00:00';
+    }
+    if (strpos($type, 'year') === 0) {
+        return 1970;
+    }
+    return '';
+}
+
 function paySlipEnsureSchema(PDO $pdo)
 {
     try {
@@ -79,13 +134,21 @@ function paySlipEnsureSchema(PDO $pdo)
     }
     $cols = array(
         'company_id' => 'INT NOT NULL DEFAULT 0',
+        'user_id' => 'INT NOT NULL DEFAULT 0',
         'employee_id' => 'INT NOT NULL DEFAULT 0',
         'judul' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'title' => 'VARCHAR(255) NOT NULL DEFAULT ""',
         'bulan' => 'TINYINT NOT NULL DEFAULT 1',
         'tahun' => 'SMALLINT NOT NULL DEFAULT 2000',
+        'period_month' => 'TINYINT NOT NULL DEFAULT 1',
+        'period_year' => 'SMALLINT NOT NULL DEFAULT 2000',
+        'period_label' => 'VARCHAR(100) NOT NULL DEFAULT ""',
         'catatan' => 'TEXT NULL',
+        'notes' => 'TEXT NULL',
         'file_path' => 'VARCHAR(500) NULL',
+        'file_url' => 'VARCHAR(500) NULL',
         'file_name' => 'VARCHAR(255) NULL',
+        'created_by' => 'INT NOT NULL DEFAULT 0',
         'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
         'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
     );
@@ -98,6 +161,67 @@ function paySlipEnsureSchema(PDO $pdo)
             error_log('pay_slips.php schema col ' . $col . ': ' . $e->getMessage());
         }
     }
+
+    // MySQL Strict Mode: setiap kolom NOT NULL tanpa DEFAULT (mis. period_month)
+    // diberi nilai bawaan agar INSERT tidak melempar error 1364.
+    $columns = paySlipTableColumns($pdo, 'pay_slips');
+    foreach ($columns as $name => $column) {
+        if ($name === 'id') {
+            continue;
+        }
+        $null = strtoupper(trim((string)(isset($column['Null']) ? $column['Null'] : '')));
+        $default = isset($column['Default']) ? $column['Default'] : null;
+        $extra = strtolower((string)(isset($column['Extra']) ? $column['Extra'] : ''));
+        if ($null !== 'NO' || $default !== null || strpos($extra, 'auto_increment') !== false) {
+            continue;
+        }
+        try {
+            $value = paySlipSafeDefault($column);
+            $literal = is_int($value) ? (string)$value : $pdo->quote((string)$value);
+            $sql = 'ALTER TABLE `pay_slips` MODIFY COLUMN `' . $name . '` '
+                . (isset($column['Type']) ? (string)$column['Type'] : 'VARCHAR(255)')
+                . ' NOT NULL DEFAULT ' . $literal;
+            if (strpos($extra, 'on update current_timestamp') !== false) {
+                $sql .= ' ON UPDATE CURRENT_TIMESTAMP';
+            }
+            $pdo->exec($sql);
+        } catch (Throwable $e) {
+            error_log('pay_slips.php schema default ' . $name . ': ' . $e->getMessage());
+        }
+    }
+}
+
+function paySlipSelectColumns(PDO $pdo)
+{
+    return paySlipTableColumns($pdo, 'pay_slips');
+}
+
+function paySlipApplyExistingColumns(PDO $pdo, array $candidate)
+{
+    $columns = paySlipSelectColumns($pdo);
+    $use = array();
+    foreach ($candidate as $name => $value) {
+        if (!isset($columns[$name])) {
+            continue;
+        }
+        if ($value === null && strtoupper(trim((string)(isset($columns[$name]['Null']) ? $columns[$name]['Null'] : ''))) === 'NO') {
+            $value = paySlipSafeDefault($columns[$name]);
+        }
+        $use[$name] = $value;
+    }
+    foreach ($columns as $name => $column) {
+        if ($name === 'id' || isset($use[$name])) {
+            continue;
+        }
+        $null = strtoupper(trim((string)(isset($column['Null']) ? $column['Null'] : '')));
+        $default = isset($column['Default']) ? $column['Default'] : null;
+        $extra = strtolower((string)(isset($column['Extra']) ? $column['Extra'] : ''));
+        if ($null !== 'NO' || $default !== null || strpos($extra, 'auto_increment') !== false) {
+            continue;
+        }
+        $use[$name] = paySlipSafeDefault($column);
+    }
+    return $use;
 }
 
 function paySlipAbsoluteUrl($path)
@@ -131,20 +255,118 @@ function paySlipSelect()
             LEFT JOIN employees e ON e.id = ps.employee_id';
 }
 
+function paySlipMonthNumber($raw)
+{
+    $raw = trim((string)$raw);
+    if ($raw === '') {
+        return 0;
+    }
+    if (is_numeric($raw)) {
+        $number = (int)$raw;
+        return ($number >= 1 && $number <= 12) ? $number : 0;
+    }
+    $key = strtolower(preg_replace('/[^a-zA-Z]/', '', $raw));
+    $months = array(
+        'januari' => 1, 'january' => 1, 'jan' => 1,
+        'februari' => 2, 'february' => 2, 'feb' => 2,
+        'maret' => 3, 'march' => 3, 'mar' => 3,
+        'april' => 4, 'apr' => 4,
+        'mei' => 5, 'may' => 5,
+        'juni' => 6, 'june' => 6, 'jun' => 6,
+        'juli' => 7, 'july' => 7, 'jul' => 7,
+        'agustus' => 8, 'august' => 8, 'agu' => 8, 'aug' => 8,
+        'september' => 9, 'sept' => 9, 'sep' => 9,
+        'oktober' => 10, 'october' => 10, 'okt' => 10, 'oct' => 10,
+        'november' => 11, 'nov' => 11,
+        'desember' => 12, 'december' => 12, 'des' => 12, 'dec' => 12,
+    );
+    return isset($months[$key]) ? $months[$key] : 0;
+}
+
+function paySlipMonthNames()
+{
+    return array(
+        1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
+        5 => 'Mei', 6 => 'Juni', 7 => 'Juli', 8 => 'Agustus',
+        9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Desember',
+    );
+}
+
+function paySlipResolvePeriod(array $body)
+{
+    $sources = array(isset($_POST) && is_array($_POST) ? $_POST : array(), $body);
+    $monthRaw = '';
+    $yearRaw = '';
+    foreach (array('period_month', 'month', 'bulan', 'bln') as $key) {
+        foreach ($sources as $source) {
+            if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                $monthRaw = $source[$key];
+                break 2;
+            }
+        }
+    }
+    foreach (array('period_year', 'year', 'tahun', 'thn') as $key) {
+        foreach ($sources as $source) {
+            if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                $yearRaw = $source[$key];
+                break 2;
+            }
+        }
+    }
+    $month = paySlipMonthNumber($monthRaw);
+    if ($month < 1 || $month > 12) {
+        $month = (int)date('n');
+    }
+    $year = is_numeric($yearRaw) ? (int)$yearRaw : 0;
+    if ($year < 1900 || $year > 2100) {
+        $year = (int)date('Y');
+    }
+    $names = paySlipMonthNames();
+    return array('month' => $month, 'year' => $year, 'label' => $names[$month] . ' ' . $year);
+}
+
 function paySlipPrepareRow(array $row)
 {
-    $filePath = isset($row['file_path']) ? (string)$row['file_path'] : '';
-    $fileName = isset($row['file_name']) ? (string)$row['file_name'] : '';
+    $pick = function ($keys, $default = '') use ($row) {
+        foreach ($keys as $key) {
+            if (isset($row[$key]) && (string)$row[$key] !== '') {
+                return $row[$key];
+            }
+        }
+        return $default;
+    };
+    $filePath = (string)$pick(array('file_path'), '');
+    $fileName = (string)$pick(array('file_name', 'nama_file'), '');
     $ext = $fileName !== '' ? strtolower(pathinfo($fileName, PATHINFO_EXTENSION)) : '';
+    $month = (int)$pick(array('period_month', 'bulan'), 0);
+    $year = (int)$pick(array('period_year', 'tahun'), 0);
+    $names = paySlipMonthNames();
+    $title = (string)$pick(array('title', 'judul'), '');
+    $notes = (string)$pick(array('notes', 'catatan'), '');
+    $storedUrl = (string)$pick(array('file_url'), '');
+    $fileUrl = $storedUrl !== '' ? $storedUrl : paySlipUrl($filePath);
+    if ($month >= 1 && $month <= 12 && $year >= 1900) {
+        $label = (string)$pick(array('period_label'), $names[$month] . ' ' . $year);
+    } else {
+        $label = (string)$pick(array('period_label'), '');
+    }
     return array(
         'id' => isset($row['id']) ? (int)$row['id'] : 0,
         'company_id' => isset($row['company_id']) ? (int)$row['company_id'] : 0,
+        'user_id' => isset($row['user_id']) ? (int)$row['user_id'] : 0,
         'employee_id' => isset($row['employee_id']) ? (int)$row['employee_id'] : 0,
-        'judul' => isset($row['judul']) ? (string)$row['judul'] : '',
-        'bulan' => isset($row['bulan']) ? (int)$row['bulan'] : 0,
-        'tahun' => isset($row['tahun']) ? (int)$row['tahun'] : 0,
-        'catatan' => isset($row['catatan']) ? (string)$row['catatan'] : '',
-        'file_url' => paySlipUrl($filePath),
+        'judul' => $title,
+        'title' => $title,
+        'bulan' => $month,
+        'tahun' => $year,
+        'period_month' => $month,
+        'period_year' => $year,
+        'period_label' => $label,
+        'catatan' => $notes,
+        'notes' => $notes,
+        'created_by' => isset($row['created_by']) ? $row['created_by'] : null,
+        'file_url' => $fileUrl,
+        'file_path' => $filePath,
         'file_name' => $fileName,
         'nama_file' => $fileName,
         'file_ext' => $ext !== '' ? $ext : null,
@@ -351,38 +573,93 @@ function paySlipResolveFile(array $body)
 
 function paySlipValidateFields(array $body)
 {
-    $judul = isset($body['judul']) ? trim((string)$body['judul']) : '';
-    $bulanRaw = isset($body['bulan']) ? trim((string)$body['bulan']) : '';
-    $tahunRaw = isset($body['tahun']) ? trim((string)$body['tahun']) : '';
-    if ($judul === '') {
-        throw new InvalidArgumentException('Judul wajib diisi', 422);
+    $sources = array(isset($_POST) && is_array($_POST) ? $_POST : array(), $body);
+    $title = '';
+    foreach (array('title', 'judul', 'kategori', 'nama') as $key) {
+        foreach ($sources as $source) {
+            if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                $title = trim((string)$source[$key]);
+                break 2;
+            }
+        }
     }
-    if (!is_numeric($bulanRaw) || !is_numeric($tahunRaw)) {
-        throw new InvalidArgumentException('Bulan dan tahun tidak valid', 422);
+    $period = paySlipResolvePeriod($body);
+    if ($title === '') {
+        $title = $period['label'];
     }
-    $bulan = (int)$bulanRaw;
-    $tahun = (int)$tahunRaw;
-    if ($bulan < 1 || $bulan > 12 || $tahun < 1900 || $tahun > 2100) {
-        throw new InvalidArgumentException('Bulan dan tahun tidak valid', 422);
+    $notes = '';
+    foreach (array('notes', 'catatan', 'keterangan') as $key) {
+        foreach ($sources as $source) {
+            if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                $notes = trim((string)$source[$key]);
+                break 2;
+            }
+        }
     }
-    $catatan = isset($body['catatan']) ? trim((string)$body['catatan']) : '';
     return array(
-        'judul' => mb_substr($judul, 0, 255),
-        'bulan' => $bulan,
-        'tahun' => $tahun,
-        'catatan' => $catatan !== '' ? $catatan : null
+        'judul' => mb_substr($title, 0, 255),
+        'bulan' => $period['month'],
+        'tahun' => $period['year'],
+        'period_label' => $period['label'],
+        'catatan' => $notes !== '' ? $notes : null
     );
 }
 
-function paySlipValidateEmployee(PDO $pdo, $employeeId, $companyId)
+function paySlipValidateEmployee(PDO $pdo, $employeeId, $companyId, array $body = array())
 {
     $employeeId = (int)$employeeId;
+    if ($employeeId <= 0) {
+        $sources = array(isset($_POST) && is_array($_POST) ? $_POST : array(), $body);
+        foreach (array('user_id', 'userid', 'karyawan_id') as $key) {
+            foreach ($sources as $source) {
+                if (isset($source[$key]) && (int)$source[$key] > 0 && paySlipHasColumn($pdo, 'employees', 'user_id')) {
+                    $sql = 'SELECT id FROM employees WHERE user_id = ?';
+                    $params = array((int)$source[$key]);
+                    if ($companyId !== null && paySlipHasColumn($pdo, 'employees', 'company_id')) {
+                        $sql .= ' AND company_id = ?';
+                        $params[] = (int)$companyId;
+                    }
+                    $stmt = $pdo->prepare($sql . ' LIMIT 1');
+                    $stmt->execute($params);
+                    $found = $stmt->fetch(PDO::FETCH_ASSOC);
+                    if ($found) {
+                        $employeeId = (int)$found['id'];
+                    }
+                    break 2;
+                }
+            }
+        }
+    }
+    if ($employeeId <= 0) {
+        foreach (array('email', 'user_email') as $key) {
+            $email = isset($body[$key]) ? trim((string)$body[$key]) : '';
+            if ($email === '' && isset($_POST[$key])) {
+                $email = trim((string)$_POST[$key]);
+            }
+            if ($email === '' || !paySlipHasColumn($pdo, 'employees', $key === 'user_email' ? 'email' : $key)) {
+                continue;
+            }
+            $sql = 'SELECT id FROM employees WHERE ' . ($key === 'user_email' ? 'email' : $key) . ' = ?';
+            $params = array($email);
+            if ($companyId !== null && paySlipHasColumn($pdo, 'employees', 'company_id')) {
+                $sql .= ' AND company_id = ?';
+                $params[] = (int)$companyId;
+            }
+            $stmt = $pdo->prepare($sql . ' LIMIT 1');
+            $stmt->execute($params);
+            $found = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($found) {
+                $employeeId = (int)$found['id'];
+                break;
+            }
+        }
+    }
     if ($employeeId <= 0) {
         throw new InvalidArgumentException('employee_id wajib diisi', 422);
     }
     $sql = 'SELECT id FROM employees WHERE id = ?';
     $params = array($employeeId);
-    if ($companyId !== null) {
+    if ($companyId !== null && paySlipHasColumn($pdo, 'employees', 'company_id')) {
         $sql .= ' AND company_id = ?';
         $params[] = (int)$companyId;
     }
@@ -392,6 +669,19 @@ function paySlipValidateEmployee(PDO $pdo, $employeeId, $companyId)
         throw new InvalidArgumentException('Karyawan tidak ditemukan pada perusahaan ini', 422);
     }
     return $employeeId;
+}
+
+function paySlipInsertQuery(PDO $pdo, array $values)
+{
+    $columns = array_keys($values);
+    $quoted = array();
+    foreach ($columns as $column) {
+        $quoted[] = '`' . str_replace('`', '', $column) . '`';
+    }
+    $sql = 'INSERT INTO pay_slips (' . implode(', ', $quoted) . ') VALUES ('
+        . implode(', ', array_fill(0, count($values), '?')) . ')';
+    $pdo->prepare($sql)->execute(array_values($values));
+    return (int)$pdo->lastInsertId();
 }
 
 try {
@@ -464,26 +754,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Json::error('Akses ditolak', 403);
         }
         if ($action === 'create') {
-            $targetEmployeeId = paySlipValidateEmployee($pdo, isset($body['employee_id']) ? $body['employee_id'] : 0, $companyId);
+            $targetEmployeeId = paySlipValidateEmployee(
+                $pdo,
+                isset($body['employee_id']) ? $body['employee_id'] : 0,
+                $companyId,
+                $body
+            );
             $fields = paySlipValidateFields($body);
             $file = paySlipResolveFile($body);
+            $columns = paySlipTableColumns($pdo, 'pay_slips');
+            $userId = (int)(isset($user['id']) ? $user['id'] : 0);
+            $createdBy = paySlipColumnIsNumeric($columns, 'created_by')
+                ? $userId
+                : (string)(isset($user['username']) ? $user['username'] : 'system');
+            $now = date('Y-m-d H:i:s');
+            $sources = array(isset($_POST) && is_array($_POST) ? $_POST : array(), $body);
+            $providedPath = '';
+            $providedUrl = '';
+            $providedName = '';
+            foreach (array('file_path', 'path') as $key) {
+                foreach ($sources as $source) {
+                    if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                        $providedPath = trim((string)$source[$key]);
+                        break 2;
+                    }
+                }
+            }
+            foreach (array('file_url', 'fileurl') as $key) {
+                foreach ($sources as $source) {
+                    if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                        $providedUrl = trim((string)$source[$key]);
+                        break 2;
+                    }
+                }
+            }
+            foreach (array('file_name', 'nama_file') as $key) {
+                foreach ($sources as $source) {
+                    if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                        $providedName = trim((string)$source[$key]);
+                        break 2;
+                    }
+                }
+            }
+            if ($providedUrl === '' && $providedPath !== '') {
+                $providedUrl = paySlipUrl($providedPath);
+            }
 
-            $stmt = $pdo->prepare(
-                'INSERT INTO pay_slips
-                 (company_id, employee_id, judul, bulan, tahun, catatan, file_path, file_name, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())'
+            $candidate = array(
+                'company_id' => $companyKeyValue,
+                'user_id' => $userId,
+                'created_by' => $createdBy,
+                'employee_id' => $targetEmployeeId,
+                'judul' => $fields['judul'],
+                'title' => $fields['judul'],
+                'bulan' => $fields['bulan'],
+                'period_month' => $fields['bulan'],
+                'tahun' => $fields['tahun'],
+                'period_year' => $fields['tahun'],
+                'period_label' => $fields['period_label'],
+                'catatan' => $fields['catatan'],
+                'notes' => $fields['catatan'],
+                'file_path' => $file ? $file['path'] : ($providedPath !== '' ? $providedPath : null),
+                'file_url' => $file ? paySlipUrl($file['path']) : ($providedUrl !== '' ? $providedUrl : null),
+                'file_name' => $file ? $file['name'] : ($providedName !== '' ? $providedName : null),
+                'created_at' => $now,
+                'updated_at' => $now,
             );
-            $stmt->execute(array(
-                $companyKeyValue,
-                $targetEmployeeId,
-                $fields['judul'],
-                $fields['bulan'],
-                $fields['tahun'],
-                $fields['catatan'],
-                $file ? $file['path'] : null,
-                $file ? $file['name'] : null
-            ));
-            $id = (int)$pdo->lastInsertId();
+            $id = paySlipInsertQuery($pdo, paySlipApplyExistingColumns($pdo, $candidate));
 
             $row = paySlipFetchRow($pdo, $id, $companyId);
             Json::out(array(
@@ -505,15 +842,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fields = paySlipValidateFields($body);
             $file = paySlipResolveFile($body);
 
-            $updates = array('judul = ?', 'bulan = ?', 'tahun = ?', 'catatan = ?');
-            $params = array($fields['judul'], $fields['bulan'], $fields['tahun'], $fields['catatan']);
+            $candidate = array(
+                'judul' => $fields['judul'],
+                'title' => $fields['judul'],
+                'bulan' => $fields['bulan'],
+                'period_month' => $fields['bulan'],
+                'tahun' => $fields['tahun'],
+                'period_year' => $fields['tahun'],
+                'period_label' => $fields['period_label'],
+                'catatan' => $fields['catatan'],
+                'notes' => $fields['catatan'],
+                'updated_at' => date('Y-m-d H:i:s'),
+            );
             if ($file !== null) {
-                $updates[] = 'file_path = ?';
-                $updates[] = 'file_name = ?';
-                $params[] = $file['path'];
-                $params[] = $file['name'];
+                $candidate['file_path'] = $file['path'];
+                $candidate['file_url'] = paySlipUrl($file['path']);
+                $candidate['file_name'] = $file['name'];
             }
-            $updates[] = 'updated_at = NOW()';
+            $tableColumns = paySlipTableColumns($pdo, 'pay_slips');
+            $updates = array();
+            $params = array();
+            foreach ($candidate as $column => $value) {
+                if (!isset($tableColumns[$column])) {
+                    continue;
+                }
+                $updates[] = '`' . $column . '` = ?';
+                $params[] = $value;
+            }
             $sql = 'UPDATE pay_slips SET ' . implode(', ', $updates) . ' WHERE id = ?';
             $params[] = $id;
             if ($companyId !== null) {

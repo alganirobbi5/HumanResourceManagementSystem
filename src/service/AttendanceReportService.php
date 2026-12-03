@@ -201,16 +201,23 @@ class AttendanceReportService
                 'gps_accuracy' => isset($row['gps_accuracy']) ? $row['gps_accuracy'] : null,
                 'selfie_path' => isset($row['selfie_path']) ? $row['selfie_path'] : null,
                 'selfie_out_path' => isset($row['selfie_out_path']) ? $row['selfie_out_path'] : null,
-                'selfie_in_url' => !empty($row['selfie_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=in' : null,
-                'selfie_out_url' => !empty($row['selfie_out_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=out' : null,
-                'has_second_clock_in' => !empty($row['second_clock_in']),
+                'selfie_in_url' => !empty($row['selfie_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=in') : null,
+                'selfie_out_url' => !empty($row['selfie_out_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out') : null,
+                'selfie_url' => !empty($row['selfie_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=in') : null,
+                'checkout_selfie_url' => !empty($row['selfie_out_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out') : null,
+                'pulang_selfie_url' => !empty($row['selfie_out_path'])
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out') : null,
+                'has_second_clock_in' => !empty($row['second_clock_in']) || !empty($row['second_selfie_path']),
                 'second_clock_in' => $this->secondClockInFullWib(
                     isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
-                    isset($row['tanggal']) ? $row['tanggal'] : null
+                    isset($row['date']) ? $row['date'] : null
                 ),
                 'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
-                    : null,
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in') : null,
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
                 'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,
@@ -295,18 +302,14 @@ class AttendanceReportService
                 'gps_accuracy' => null,
                 'selfie_path' => $row['selfie_masuk'],
                 'selfie_out_path' => $row['selfie_pulang'],
-                'selfie_in_url' => !empty($row['selfie_masuk'])
-                    ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
-                'selfie_out_url' => !empty($row['selfie_pulang'])
-                    ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
-                'has_second_clock_in' => !empty($row['second_clock_in']),
-                'second_clock_in' => $this->secondClockInFullWib(
-                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
-                    isset($row['date']) ? $row['date'] : null
-                ),
-                'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
-                    : null,
+                'selfie_in_url' => !empty($row['selfie_masuk']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin') : null,
+                'selfie_out_url' => !empty($row['selfie_pulang']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin') : null,
+                'selfie_url' => !empty($row['selfie_masuk']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin') : null,
+                'checkout_selfie_url' => !empty($row['selfie_pulang']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin') : null,
+                'pulang_selfie_url' => !empty($row['selfie_pulang']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin') : null,
+                'has_second_clock_in' => (!empty($row['second_clock_in']) || !empty($row['second_selfie_path'])),
+                'second_clock_in' => $this->secondClockInFullWib(isset($row['second_clock_in']) ? $row['second_clock_in'] : null, isset($row['tanggal']) ? $row['tanggal'] : null),
+                'second_selfie_url' => !empty($row['second_selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin') : null,
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
                 'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,

@@ -1,14 +1,26 @@
 <?php
 
-require_once __DIR__ . '/../common/DBConnection.php';
 header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
+header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin");
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit;
+}
+
+require_once __DIR__ . '/../common/DBConnection.php';
 
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../service/AttendanceReportService.php';
 
-Auth::requireApiHr();
+$user = Auth::requireApi();
+require_once __DIR__ . '/../service/AttendanceService.php';
+if (!AttendanceService::isPrivileged($user)) {
+    Json::error('Akses ditolak', 403);
+}
 
 try {
     $service = new AttendanceReportService(DBConnection::get());
@@ -23,6 +35,7 @@ try {
         'data' => $data,
         'holidays' => $service->holidays()
     ));
-} catch (Exception $e) {
-    Json::error('Gagal memuat data absensi', 500);
+} catch (Throwable $e) {
+    error_log('[get_semua_absensi] ' . $e->getMessage());
+    Json::error('Gagal memuat data absensi: ' . $e->getMessage(), 500);
 }

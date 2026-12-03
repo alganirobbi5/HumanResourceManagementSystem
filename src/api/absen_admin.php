@@ -16,9 +16,21 @@ require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../service/AdminAttendanceService.php';
 require_once __DIR__ . '/../service/RateLimiter.php';
 require_once __DIR__ . '/../service/AttendanceLocationService.php';
+require_once __DIR__ . '/../service/AttendanceService.php';
 
-$user = Auth::requireApiAdmin();
+$user = Auth::requireApi();
+if (!AttendanceService::isPrivileged($user)) {
+    Json::error('Akses ditolak', 403);
+}
 $adminId = Auth::adminId();
+if ($adminId === null) {
+    Json::error('Identitas Admin HR tidak tersedia', 403);
+}
+try {
+    AttendanceService::ensureAttendanceSchema(DBConnection::pdo());
+} catch (Throwable $e) {
+    Json::error('Gagal menyiapkan data absensi: ' . $e->getMessage(), 500);
+}
 $locationService = new AttendanceLocationService(DBConnection::pdo());
 $companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
 
@@ -47,6 +59,7 @@ try {
     Json::error($e->getMessage(), 422);
 } catch (RuntimeException $e) {
     Json::error($e->getMessage(), 409);
-} catch (Exception $e) {
-    Json::error('Gagal menyimpan absensi Admin HR', 500);
+} catch (Throwable $e) {
+    error_log('[absen_admin] checkIn: ' . $e->getMessage());
+    Json::error('Gagal menyimpan absensi Admin HR: ' . $e->getMessage(), 500);
 }

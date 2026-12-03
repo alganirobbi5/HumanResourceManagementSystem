@@ -1,8 +1,16 @@
 <?php
 
-require_once __DIR__ . '/../common/DBConnection.php';
 header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
+header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin");
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit;
+}
+
+require_once __DIR__ . '/../common/DBConnection.php';
 
 require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
@@ -33,8 +41,16 @@ function statusAbsenFullWib($value, $tanggal = null)
 }
 
 $user = Auth::requireApi();
-$employee_id = $user['employee_id'];
 $companyId = Auth::companyId();
+try {
+    $pdoBootstrap = DBConnection::pdo();
+    $pdoBootstrap->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    AttendanceService::ensureAttendanceSchema($pdoBootstrap);
+    $employee_id = AttendanceService::resolveEmployeeId($user, $companyId, $pdoBootstrap);
+} catch (Throwable $e) {
+    error_log('[status_absen] bootstrap: ' . $e->getMessage());
+    $employee_id = (int)(isset($user['employee_id']) ? $user['employee_id'] : 0);
+}
 $wibTz = new DateTimeZone('Asia/Jakarta');
 $nowWib = new DateTimeImmutable('now', $wibTz);
 $today = $nowWib->format('Y-m-d');
@@ -80,7 +96,7 @@ $clockOutReminderTime = $clockOutReminderDt->format('H:i');
 $nowTime = $nowWib->format('H:i');
 
 if (!$employee_id) {
-    $isHr = (isset($user['role']) && $user['role'] === 'hr');
+    $isHr = AttendanceService::isPrivileged($user);
     $adminId = Auth::adminId();
     if ($isHr && $adminId !== null) {
         require_once __DIR__ . '/../service/AdminAttendanceService.php';
@@ -104,6 +120,9 @@ if (!$employee_id) {
                 "has_clock_out" => $adminHasClockOut,
                 "selfie_in_url" => $statusAdmin['selfie_in_url'],
                 "selfie_out_url" => $statusAdmin['selfie_out_url'],
+                "selfie_url" => isset($statusAdmin['selfie_url']) ? $statusAdmin['selfie_url'] : $statusAdmin['selfie_in_url'],
+                "checkout_selfie_url" => isset($statusAdmin['checkout_selfie_url']) ? $statusAdmin['checkout_selfie_url'] : $statusAdmin['selfie_out_url'],
+                "pulang_selfie_url" => isset($statusAdmin['pulang_selfie_url']) ? $statusAdmin['pulang_selfie_url'] : $statusAdmin['selfie_out_url'],
                 "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
                 "second_clock_in" => statusAbsenFullWib(isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null),
                 "second_selfie_url" => isset($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : null,
@@ -129,7 +148,7 @@ if ($tanggal !== $today) {
 
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+AttendanceService::ensureAttendanceSchema($pdo);
 
 $selfieColumn = '';
 $secondSelectColumns = array('second_clock_in', 'second_selfie_path', 'second_latitude', 'second_longitude', 'second_location_name');
@@ -161,9 +180,14 @@ if ($companyId !== null) {
     $filterDeleted .= ' AND company_id = ?';
     $statusParams[] = (int)$companyId;
 }
-$stmt = $pdo->prepare("SELECT id, clock_in, clock_out$selfieColumn FROM attendances WHERE employee_id = ? AND date = ?$filterDeleted ORDER BY id DESC LIMIT 1");
-$stmt->execute($statusParams);
-$absen = $stmt->fetch(PDO::FETCH_ASSOC);
+try {
+    $stmt = $pdo->prepare("SELECT id, clock_in, clock_out$selfieColumn FROM attendances WHERE employee_id = ? AND date = ?$filterDeleted ORDER BY id DESC LIMIT 1");
+    $stmt->execute($statusParams);
+    $absen = $stmt->fetch(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {
+    error_log('[status_absen] query: ' . $e->getMessage());
+    Json::error('Gagal memuat status absensi: ' . $e->getMessage(), 500);
+}
 
 $hasClockIn = $absen && AttendanceService::normalizedTime(isset($absen['clock_in']) ? $absen['clock_in'] : null) !== null;
 $hasClockOut = $absen && AttendanceService::normalizedTime(isset($absen['clock_out']) ? $absen['clock_out'] : null) !== null;
@@ -233,9 +257,12 @@ if ($absen) {
             "sudah_pulang" => $clockOut !== null,
             "has_clock_in" => true,
             "has_clock_out" => $clockOut !== null,
-            "selfie_in_url" => !empty($absen['selfie_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=in' : null,
-            "selfie_out_url" => !empty($absen['selfie_out_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=out' : null,
-            "has_second_clock_in" => $hasSecondClockIn,
+            "selfie_in_url" => !empty($absen['selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=in') : null,
+            "selfie_out_url" => !empty($absen['selfie_out_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=out') : null,
+            "selfie_url" => !empty($absen['selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=in') : null,
+            "checkout_selfie_url" => !empty($absen['selfie_out_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=out') : null,
+            "pulang_selfie_url" => !empty($absen['selfie_out_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=out') : null,
+            "has_second_clock_in" => ($hasSecondClockIn || !empty($absen['second_selfie_path'])),
             "second_clock_in" => statusAbsenFullWib($hasSecondClockIn ? $absen['second_clock_in'] : null, $tanggal),
             "second_selfie_url" => !empty($absen['second_selfie_path'])
                 ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in')

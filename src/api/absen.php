@@ -12,17 +12,23 @@ require_once __DIR__ . '/../service/AttendanceService.php';
 require_once __DIR__ . '/../service/AttendanceLocationService.php';
 
 $user = Auth::requireApi();
-$employee_id = $user['employee_id'];
-$locationService = new AttendanceLocationService(DBConnection::pdo());
+$pdo = DBConnection::pdo();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$locationService = new AttendanceLocationService($pdo);
 $companyId = $locationService->resolveCompanyId(Auth::companyId(), $user);
-
+try {
+    AttendanceService::ensureAttendanceSchema($pdo);
+    $employee_id = AttendanceService::resolveEmployeeId($user, $companyId, $pdo);
+} catch (Throwable $e) {
+    Json::error('Gagal menyiapkan data absensi: ' . $e->getMessage(), 500);
+}
 if (!$employee_id) {
     Json::error('Akun ini tidak terhubung ke data karyawan', 400);
 }
 
 $data = Json::readRequest();
 
-$isHrAdmin = !$user['employee_id'] && (isset($user['role']) && $user['role'] === 'hr') && Auth::adminId() !== null;
+$isHrAdmin = !$employee_id && AttendanceService::isPrivileged($user) && Auth::adminId() !== null;
 if ($isHrAdmin) {
     require_once __DIR__ . '/../service/AdminAttendanceService.php';
     require_once __DIR__ . '/../service/RateLimiter.php';
@@ -80,9 +86,6 @@ $gpsAccuracy = $checkedLocation['gps_accuracy'];
 $tanggal = Config::companyToday();
 $waktu_sekarang = Config::companyNow()->format('H:i:s');
 
-$pdo = DBConnection::pdo();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
 $filterDeletedCek = '';
 $colDeleted = $pdo->query("SHOW COLUMNS FROM attendances LIKE 'deleted_at'");
 if ($colDeleted && $colDeleted->fetch()) {
@@ -111,12 +114,17 @@ if ($companyId !== null) {
     $values[] = (int)$companyId;
 }
 
-$selfie = AttendanceService::storeSelfie(
-    isset($data['selfie']) ? $data['selfie'] : null,
-    $tanggal,
-    $employee_id,
-    'selfie'
-);
+try {
+    $selfie = AttendanceService::storeSelfie(
+        isset($data['selfie']) ? $data['selfie'] : null,
+        $tanggal,
+        $employee_id,
+        'selfie'
+    );
+} catch (Throwable $e) {
+    error_log('[absen] selfie: ' . $e->getMessage());
+    Json::error('Gagal mengunggah foto absen: ' . $e->getMessage(), 422);
+}
 
 $optional = array(
     'gps_accuracy' => $gpsAccuracy > 0 ? $gpsAccuracy : null,
@@ -134,15 +142,15 @@ foreach ($optional as $column => $value) {
     }
 }
 
-$placeholders = implode(', ', array_fill(0, count($columns), '?'));
-$query = "INSERT INTO attendances (" . implode(', ', $columns) . ") VALUES ($placeholders)";
-$stmt = $pdo->prepare($query);
-$result = $stmt->execute($values);
-
-if (!$result) {
+try {
+    $attendanceId = AttendanceService::insertAttendance($pdo, array_combine($columns, $values), $companyId);
+} catch (Throwable $e) {
+    error_log('[absen] insert: ' . $e->getMessage());
+    Json::error('Gagal menyimpan absen: ' . $e->getMessage(), 500);
+}
+if (!$attendanceId) {
     Json::error('Gagal menyimpan absen', 500);
 }
-$attendanceId = (int)$pdo->lastInsertId();
 
 try {
     require_once __DIR__ . '/../service/NotificationService.php';
