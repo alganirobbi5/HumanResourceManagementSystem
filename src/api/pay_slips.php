@@ -4,11 +4,11 @@
 
 header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Authorization");
+header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
+    http_response_code(200);
     exit;
 }
 
@@ -22,14 +22,35 @@ $companyId = Auth::companyId();
 $companyKeyValue = $companyId !== null ? (int)$companyId : 0;
 $employeeId = Auth::employeeId();
 $isHr = Auth::isHr() || Auth::isSuperAdmin();
-$pdo = DBConnection::pdo();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+try {
+    $pdo = DBConnection::pdo();
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+} catch (Throwable $e) {
+    error_log('pay_slips.php db: ' . $e->getMessage());
+    Json::error('Koneksi database gagal', 500);
+}
+
+function paySlipHasTable(PDO $pdo, $table)
+{
+    try {
+        $stmt = $pdo->prepare('SHOW TABLES LIKE ?');
+        $stmt->execute(array($table));
+        return (bool)$stmt->fetch(PDO::FETCH_NUM);
+    } catch (Throwable $e) {
+        return false;
+    }
+}
 
 function paySlipHasColumn(PDO $pdo, $table, $column)
 {
-    $stmt = $pdo->prepare('SHOW COLUMNS FROM ' . $table . ' LIKE ?');
-    $stmt->execute(array($column));
-    return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+    try {
+        $stmt = $pdo->prepare('SHOW COLUMNS FROM `' . str_replace('`', '', $table) . '` LIKE ?');
+        $stmt->execute(array($column));
+        return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return false;
+    }
 }
 
 function paySlipEnsureSchema(PDO $pdo)
@@ -37,20 +58,24 @@ function paySlipEnsureSchema(PDO $pdo)
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS pay_slips (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            company_id INT NOT NULL,
-            employee_id INT NOT NULL,
-            judul VARCHAR(255) NOT NULL,
-            bulan TINYINT NOT NULL,
-            tahun SMALLINT NOT NULL,
+            company_id INT NOT NULL DEFAULT 0,
+            employee_id INT NOT NULL DEFAULT 0,
+            judul VARCHAR(255) NOT NULL DEFAULT "",
+            bulan TINYINT NOT NULL DEFAULT 1,
+            tahun SMALLINT NOT NULL DEFAULT 2000,
             catatan TEXT NULL,
             file_path VARCHAR(500) NULL,
             file_name VARCHAR(255) NULL,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             KEY idx_pay_slips_company_employee (company_id, employee_id),
             KEY idx_pay_slips_tahun_bulan (tahun, bulan)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
+        error_log('pay_slips.php schema create: ' . $e->getMessage());
+    }
+    if (!paySlipHasTable($pdo, 'pay_slips')) {
+        throw new RuntimeException('Tabel pay_slips tidak tersedia', 500);
     }
     $cols = array(
         'company_id' => 'INT NOT NULL DEFAULT 0',
@@ -67,9 +92,10 @@ function paySlipEnsureSchema(PDO $pdo)
     foreach ($cols as $col => $def) {
         try {
             if (!paySlipHasColumn($pdo, 'pay_slips', $col)) {
-                $pdo->exec('ALTER TABLE pay_slips ADD COLUMN ' . $col . ' ' . $def);
+                $pdo->exec('ALTER TABLE pay_slips ADD COLUMN `' . $col . '` ' . $def);
             }
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
+            error_log('pay_slips.php schema col ' . $col . ': ' . $e->getMessage());
         }
     }
 }
@@ -348,12 +374,18 @@ function paySlipValidateEmployee(PDO $pdo, $employeeId, $companyId)
     return $employeeId;
 }
 
-paySlipEnsureSchema($pdo);
+try {
+    paySlipEnsureSchema($pdo);
+} catch (Throwable $e) {
+    error_log('pay_slips.php ensure schema: ' . $e->getMessage());
+    Json::error('Gagal menyiapkan data slip gaji', 500);
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
         $rows = array();
-        if ($isHr || (int)$employeeId > 0) {
+        $canRead = $isHr || (int)$employeeId > 0;
+        if ($canRead) {
             $sql = paySlipSelect() . ' WHERE 1=1';
             $params = array();
             if ($companyId !== null) {
@@ -399,7 +431,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         Json::ok('OK', array('data' => $data));
     } catch (Throwable $e) {
         error_log('pay_slips.php GET: ' . $e->getMessage());
-        Json::error('Gagal memuat slip gaji: ' . $e->getMessage(), 500);
+        Json::error('Gagal memuat slip gaji', 500);
     }
 }
 
@@ -408,6 +440,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = isset($body['action']) ? strtolower(trim((string)$body['action'])) : '';
 
     try {
+        if (in_array($action, array('create', 'update', 'delete'), true) && !$isHr) {
+            Json::error('Akses ditolak', 403);
+        }
         if ($action === 'create') {
             $targetEmployeeId = paySlipValidateEmployee($pdo, isset($body['employee_id']) ? $body['employee_id'] : 0, $companyId);
             $fields = paySlipValidateFields($body);
@@ -494,10 +529,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
     } catch (RuntimeException $e) {
+        error_log('pay_slips.php POST runtime: ' . $e->getMessage());
         Json::error($e->getMessage(), 500);
     } catch (Throwable $e) {
         error_log('pay_slips.php POST: ' . $e->getMessage());
-        Json::error('Gagal memproses slip gaji: ' . $e->getMessage(), 500);
+        Json::error('Gagal memproses slip gaji', 500);
     }
 }
 
