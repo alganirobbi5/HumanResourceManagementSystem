@@ -162,19 +162,29 @@ try {
         $row['target_division_id'] = isset($row['target_division_id']) && $row['target_division_id'] !== null ? (int)$row['target_division_id'] : null;
         $row['target_division_name'] = isset($row['target_division_name']) && $row['target_division_name'] !== null ? (string)$row['target_division_name'] : null;
         // Hindari kirim base64 besar di list; cukup kirim metadata/path.
-        if (isset($row['attachment']) && is_string($row['attachment']) && strlen($row['attachment']) > 50000) {
+        if (isset($row['attachment']) && is_string($row['attachment']) && $row['attachment'] !== '') {
             $att = $row['attachment'];
             $decoded = json_decode($att, true);
             if (is_array($decoded)) {
-                unset($decoded['dataUrl']);
-                $decoded['has_attachment'] = true;
-                $row['attachment'] = json_encode($decoded);
-            } else {
+                $isList = isset($decoded[0]) && is_array($decoded[0]);
+                $items = $isList ? $decoded : array($decoded);
+                $stripped = array();
+                foreach ($items as $item) {
+                    if (!is_array($item)) continue;
+                    if (strlen(json_encode($item)) > 500000) {
+                        unset($item['dataUrl']);
+                        $item['has_attachment'] = true;
+                    }
+                    $stripped[] = $item;
+                }
+                $row['attachment'] = json_encode($isList ? $stripped : (isset($stripped[0]) ? $stripped[0] : null));
+                $row['has_attachment'] = count($stripped) > 0;
+            } elseif (strlen($att) > 50000) {
                 $row['attachment'] = null;
+                $row['has_attachment'] = true;
+            } else {
+                $row['has_attachment'] = true;
             }
-            $row['has_attachment'] = true;
-        } elseif (!empty($row['attachment'])) {
-            $row['has_attachment'] = true;
         }
         $nid = (int)$row['id'];
         $targets = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid] : array();
