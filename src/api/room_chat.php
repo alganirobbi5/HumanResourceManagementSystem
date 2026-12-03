@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 
+try {
 $user = Auth::requireApi();
 $companyKey = Auth::companyId() !== null ? (int)Auth::companyId() : 0;
 $userId = (int)Auth::userId();
@@ -146,8 +147,7 @@ function chatEnsureSchema(PDO $pdo)
             KEY idx_chat_rooms_company (company_id),
             KEY idx_chat_rooms_users (user_one_id, user_two_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (Exception $e) {
-    }
+    } catch (Throwable $e) { error_log('room_chat DDL chat_rooms: ' . $e->getMessage()); }
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS chat_messages (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -164,8 +164,7 @@ function chatEnsureSchema(PDO $pdo)
             KEY idx_chat_messages_room (room_id),
             KEY idx_chat_messages_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (Exception $e) {
-    }
+    } catch (Throwable $e) { error_log('room_chat DDL chat_messages: ' . $e->getMessage()); }
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_reads (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -175,29 +174,33 @@ function chatEnsureSchema(PDO $pdo)
             UNIQUE KEY uq_msg_user (message_id, user_id),
             INDEX idx_msg (message_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (Exception $e) {
+    } catch (Throwable $e) { error_log('room_chat DDL room_chat_reads: ' . $e->getMessage()); }
+    foreach (array(
+        array('chat_rooms','company_id','INT NOT NULL DEFAULT 0'),
+        array('chat_rooms','room_type','VARCHAR(30) NOT NULL DEFAULT "company_general"'),
+        array('chat_rooms','room_name','VARCHAR(120) NULL'),
+        array('chat_rooms','user_one_id','INT NULL'),
+        array('chat_rooms','user_two_id','INT NULL'),
+        array('chat_rooms','created_at','DATETIME NULL'),
+        array('chat_rooms','updated_at','DATETIME NULL'),
+        array('chat_messages','room_id','INT NOT NULL'),
+        array('chat_messages','company_id','INT NOT NULL DEFAULT 0'),
+        array('chat_messages','sender_user_id','INT NULL'),
+        array('chat_messages','sender_name','VARCHAR(120) NULL'),
+        array('chat_messages','sender_role','VARCHAR(30) NULL'),
+        array('chat_messages','message','TEXT NULL'),
+        array('chat_messages','attachment_name','VARCHAR(255) NULL'),
+        array('chat_messages','attachment_path','VARCHAR(255) NULL'),
+        array('chat_messages','attachment_mime','VARCHAR(100) NULL'),
+        array('chat_messages','created_at','DATETIME NULL'),
+        array('chat_messages','reply_to_id','INT NULL'),
+        array('chat_messages','is_forwarded','TINYINT(1) NOT NULL DEFAULT 0'),
+        array('chat_messages','sender_id','INT NULL'),
+        array('chat_messages','employee_id','INT NULL'),
+    ) as $col) {
+        try { chatEnsureColumn($pdo, $col[0], $col[1], $col[2]); }
+        catch (Throwable $e) { error_log('room_chat DDL alter ' . $col[0] . '.' . $col[1] . ': ' . $e->getMessage()); }
     }
-    chatEnsureColumn($pdo, 'chat_rooms', 'company_id', 'INT NOT NULL DEFAULT 0');
-    chatEnsureColumn($pdo, 'chat_rooms', 'room_type', 'VARCHAR(30) NOT NULL DEFAULT "company_general"');
-    chatEnsureColumn($pdo, 'chat_rooms', 'room_name', 'VARCHAR(120) NULL');
-    chatEnsureColumn($pdo, 'chat_rooms', 'user_one_id', 'INT NULL');
-    chatEnsureColumn($pdo, 'chat_rooms', 'user_two_id', 'INT NULL');
-    chatEnsureColumn($pdo, 'chat_rooms', 'created_at', 'DATETIME NULL');
-    chatEnsureColumn($pdo, 'chat_rooms', 'updated_at', 'DATETIME NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'room_id', 'INT NOT NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'company_id', 'INT NOT NULL DEFAULT 0');
-    chatEnsureColumn($pdo, 'chat_messages', 'sender_user_id', 'INT NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'sender_name', 'VARCHAR(120) NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'sender_role', 'VARCHAR(30) NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'message', 'TEXT NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'attachment_name', 'VARCHAR(255) NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'attachment_path', 'VARCHAR(255) NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'attachment_mime', 'VARCHAR(100) NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'created_at', 'DATETIME NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'reply_to_id', 'INT NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'is_forwarded', 'TINYINT(1) NOT NULL DEFAULT 0');
-    chatEnsureColumn($pdo, 'chat_messages', 'sender_id', 'INT NULL');
-    chatEnsureColumn($pdo, 'chat_messages', 'employee_id', 'INT NULL');
 }
 
 function chatEnsureGroupSchema(PDO $pdo)
@@ -212,8 +215,7 @@ function chatEnsureGroupSchema(PDO $pdo)
             UNIQUE KEY uq_chat_room_member (room_id, user_id),
             KEY idx_chat_room_member_user (user_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (PDOException $e) {
-    }
+    } catch (Throwable $e) { error_log('room_chat DDL chat_room_members: ' . $e->getMessage()); }
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_groups (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -225,8 +227,7 @@ function chatEnsureGroupSchema(PDO $pdo)
             created_at DATETIME NOT NULL,
             UNIQUE KEY uq_company_group (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (PDOException $e) {
-    }
+    } catch (Throwable $e) { error_log('room_chat DDL room_chat_groups: ' . $e->getMessage()); }
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_group_members (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -238,8 +239,7 @@ function chatEnsureGroupSchema(PDO $pdo)
             UNIQUE KEY uq_group_user (group_id, user_id),
             INDEX idx_group_status (group_id, status)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (PDOException $e) {
-    }
+    } catch (Throwable $e) { error_log('room_chat DDL room_chat_group_members: ' . $e->getMessage()); }
 }
 
 function chatCompanyUsersQuery()
@@ -251,7 +251,7 @@ function chatCompanyUsersQuery()
             FROM users u
             LEFT JOIN employees e ON e.id = u.employee_id
             LEFT JOIN employee_designations dg ON dg.id = e.designation_id
-            WHERE u.is_active = 1 AND COALESCE(u.company_id, e.company_id, 0) = ?';
+            WHERE u.is_active = 1 AND (e.status IS NULL OR e.status = 1) AND COALESCE(u.company_id, e.company_id, 0) = ?';
 }
 
 function chatFindCompanyHrdUserId(PDO $pdo, $companyId)
@@ -304,17 +304,19 @@ function chatEnsureCompanyGroup(PDO $pdo, $companyId, $currentUserId)
         throw new RuntimeException('Gagal menyiapkan grup perusahaan', 500);
     }
     $groupId = (int)$group['id'];
-    $countStmt = $pdo->prepare('SELECT COUNT(*) FROM room_chat_group_members WHERE group_id = ?');
-    $countStmt->execute(array($groupId));
-    $memberCount = (int)$countStmt->fetchColumn();
-    if ($memberCount === 0) {
-        $usersStmt = $pdo->prepare(chatCompanyUsersQuery() . ' ORDER BY u.id ASC');
-        $usersStmt->execute(array($companyId));
-        $ins = $pdo->prepare('INSERT IGNORE INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "active", NOW(), NULL)');
-        foreach ($usersStmt->fetchAll(PDO::FETCH_ASSOC) as $u) {
-            $ins->execute(array($groupId, (int)$u['id']));
+    try {
+        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM room_chat_group_members WHERE group_id = ?');
+        $countStmt->execute(array($groupId));
+        $memberCount = (int)$countStmt->fetchColumn();
+        if ($memberCount === 0) {
+            $usersStmt = $pdo->prepare(chatCompanyUsersQuery() . ' ORDER BY u.id ASC');
+            $usersStmt->execute(array($companyId));
+            $ins = $pdo->prepare('INSERT IGNORE INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "active", NOW(), NULL)');
+            foreach ($usersStmt->fetchAll(PDO::FETCH_ASSOC) as $u) {
+                $ins->execute(array($groupId, (int)$u['id']));
+            }
         }
-    }
+    } catch (Throwable $e) { error_log('room_chat ensureCompanyGroup members: ' . $e->getMessage()); }
     return $group;
 }
 
@@ -1213,26 +1215,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     CONCAT_WS(" ", e.first_name, e.last_name) AS full_name
              FROM users u
              LEFT JOIN employees e ON e.id = u.employee_id
-             WHERE u.is_active = 1 AND COALESCE(u.company_id, e.company_id, 0) = ? AND u.id <> ?
+             WHERE u.is_active = 1 AND (e.status IS NULL OR e.status = 1) AND COALESCE(u.company_id, e.company_id, 0) = ? AND u.id <> ?
              ORDER BY u.username, u.id'
         );
         $peerStmt->execute(array($companyKey, $userId));
         $peers = $peerStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        Json::ok('OK', array(
-            'data' => array(
-                'company_room' => $companyRoom,
-                'rooms' => $rooms,
-                'direct_rooms' => $directRooms,
-                'peers' => $peers
-            ),
+        $payload = array(
             'company_room' => $companyRoom,
-            'rooms' => $rooms,
-            'direct_rooms' => $directRooms,
-            'peers' => $peers
+            'rooms' => is_array($rooms) ? $rooms : array(),
+            'direct_rooms' => is_array($directRooms) ? $directRooms : array(),
+            'peers' => is_array($peers) ? $peers : array(),
+            'group' => $companyRoom,
+            'direct_chats' => is_array($directRooms) ? $directRooms : array(),
+            'conversations' => is_array($rooms) ? $rooms : array(),
+        );
+        Json::ok('OK', array(
+            'data' => $payload,
+            'company_room' => $payload['company_room'],
+            'rooms' => $payload['rooms'],
+            'direct_rooms' => $payload['direct_rooms'],
+            'peers' => $payload['peers'],
+            'group' => $payload['group'],
+            'direct_chats' => $payload['direct_chats'],
+            'conversations' => $payload['conversations'],
         ));
-    } catch (PDOException $e) {
-        Json::error('Gagal memuat room chat', 500);
+    } catch (Throwable $e) {
+        error_log('room_chat GET: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+        http_response_code(500);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(array('status' => false, 'success' => false, 'message' => 'Error room_chat: ' . $e->getMessage()));
+        exit;
     }
 }
 
@@ -1261,7 +1274,7 @@ try {
         $peerStmt = $pdo->prepare(
             'SELECT u.id FROM users u
              LEFT JOIN employees e ON e.id = u.employee_id
-             WHERE u.is_active = 1 AND COALESCE(u.company_id, e.company_id, 0) = ? AND u.id = ? LIMIT 1'
+             WHERE u.is_active = 1 AND (e.status IS NULL OR e.status = 1) AND COALESCE(u.company_id, e.company_id, 0) = ? AND u.id = ? LIMIT 1'
         );
         $validMemberIds = array($userId);
         foreach ($memberIds as $mid) {
@@ -1297,7 +1310,7 @@ try {
         $targetStmt = $pdo->prepare(
             'SELECT u.id, u.username, u.role, COALESCE(u.company_id, e.company_id, 0) AS company_id
              FROM users u LEFT JOIN employees e ON e.id = u.employee_id
-             WHERE u.id = ? AND u.is_active = 1 LIMIT 1'
+             WHERE u.id = ? AND u.is_active = 1 AND (e.status IS NULL OR e.status = 1) LIMIT 1'
         );
         $targetStmt->execute(array($targetId));
         $target = $targetStmt->fetch(PDO::FETCH_ASSOC);
@@ -1354,7 +1367,7 @@ try {
         $targetStmt = $pdo->prepare(
             'SELECT u.id, COALESCE(u.company_id, e.company_id, 0) AS company_id
              FROM users u LEFT JOIN employees e ON e.id = u.employee_id
-             WHERE u.id = ? AND u.is_active = 1 LIMIT 1'
+             WHERE u.id = ? AND u.is_active = 1 AND (e.status IS NULL OR e.status = 1) LIMIT 1'
         );
         $targetStmt->execute(array($targetId));
         $targetRow = $targetStmt->fetch(PDO::FETCH_ASSOC);
@@ -1545,7 +1558,7 @@ try {
             } else {
                 $receiverId = (int)(is_array($t) ? (isset($t['receiver_id']) ? $t['receiver_id'] : (isset($t['user_id']) ? $t['user_id'] : 0)) : $t);
                 if ($receiverId <= 0 || $receiverId === $userId) continue;
-                $ts = $pdo->prepare('SELECT u.id, COALESCE(u.company_id, e.company_id, 0) AS company_id FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ? AND u.is_active = 1 LIMIT 1');
+                $ts = $pdo->prepare('SELECT u.id, COALESCE(u.company_id, e.company_id, 0) AS company_id FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ? AND u.is_active = 1 AND (e.status IS NULL OR e.status = 1) LIMIT 1');
                 $ts->execute(array($receiverId));
                 $tu = $ts->fetch(PDO::FETCH_ASSOC);
                 if (!$tu || (int)$tu['company_id'] !== $companyKey) continue;
@@ -1652,18 +1665,31 @@ try {
 
     Json::error('Aksi tidak dikenal', 400);
 } catch (InvalidArgumentException $e) {
-    if ($pdo->inTransaction()) {
+    if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
     Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
 } catch (RuntimeException $e) {
-    if ($pdo->inTransaction()) {
+    if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
+    error_log('room_chat runtime: ' . $e->getMessage());
     Json::error($e->getMessage(), 500);
-} catch (PDOException $e) {
-    if ($pdo->inTransaction()) {
+} catch (Throwable $e) {
+    if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    Json::error('Gagal memproses room chat', 500);
+    error_log('room_chat: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(array('status' => false, 'success' => false, 'message' => 'Error room_chat: ' . $e->getMessage()));
+    exit;
+}
+
+} catch (Throwable $e) {
+    error_log('room_chat fatal: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(array('status' => false, 'success' => false, 'message' => 'Error room_chat: ' . $e->getMessage()));
+    exit;
 }
