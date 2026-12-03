@@ -15,9 +15,10 @@ $user = Auth::requireApi();
 $leaderService = new LeaveLeaderService();
 $leaderUserId = Auth::userId();
 $companyId = Auth::companyId();
+$isHr = Auth::isHr();
 
-if (!$leaderService->isLeader($leaderUserId, $companyId)) {
-    Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
+if (!$leaderService->canApprove($leaderUserId, $companyId)) {
+    Json::error('Anda tidak memiliki izin menyetujui pengajuan cuti', 403);
 }
 
 $data = Json::readRequest();
@@ -62,7 +63,7 @@ try {
     if ($statusSekarang !== '1' && $statusSekarang !== 'pending') {
         Json::error('Pengajuan sudah diproses sebelumnya', 409);
     }
-    if (!empty($leave['leader_user_id']) && (int)$leave['leader_user_id'] !== (int)$leaderUserId) {
+    if (!$isHr && !empty($leave['leader_user_id']) && (int)$leave['leader_user_id'] !== (int)$leaderUserId) {
         Json::error('Pengajuan cuti ini ditujukan kepada Leader lain', 403);
     }
 

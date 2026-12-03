@@ -5,6 +5,7 @@ header("Access-Control-Allow-Methods: POST");
 
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/LeaveLeaderService.php';
+require_once __DIR__ . '/../service/EffectivePositionService.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
@@ -29,6 +30,34 @@ function genuineEmployeeId($pdo, $candidate, $companyId = null)
     $stmt->execute($params);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
     return $row ? (int)$row['id'] : null;
+}
+
+function loginAccessFlags($pdo, $userId, $role, $companyId)
+{
+    $normalizedRole = strtolower(trim((string)$role));
+    $isHr = in_array($normalizedRole, array('hr', 'hrd', 'admin'), true);
+    $isSlt = $isHr || in_array($normalizedRole, array('super_admin'), true);
+    if (!$isSlt && (int)$userId > 0) {
+        try {
+            $leaders = new LeaveLeaderService($pdo);
+            $isSlt = $leaders->isLeader((int)$userId, $companyId);
+        } catch (Exception $e) {
+            $isSlt = false;
+        }
+    }
+    return array(
+        'is_hr' => $isHr,
+        'is_slt' => $isSlt,
+        'can_approve' => ($isHr || $isSlt),
+    );
+}
+
+function loginJabatan($user, $isSlt, $role)
+{
+    $designation = isset($user['designation_title']) ? trim((string)$user['designation_title']) : '';
+    $position = isset($user['position_name']) ? trim((string)$user['position_name']) : '';
+    $effective = EffectivePositionService::resolve($position, $designation, $isSlt, $role);
+    return $effective['jabatan'];
 }
 
 /**
@@ -233,11 +262,23 @@ if (!empty($data->username) && !empty($data->password)) {
         }
 
         // 1. AKUN MODERN (tabel users)
-        $stmt = $pdo->prepare("SELECT u.*, e.id AS employee_row_id, e.first_name, e.last_name
-                               FROM users u
-                               LEFT JOIN employees e ON e.id = u.employee_id
-                               WHERE u.username = ? AND u.is_active = 1 LIMIT 1");
-        $stmt->execute([$username]);
+        $userSelect = "SELECT u.*, e.id AS employee_row_id, e.first_name, e.last_name,
+                              e.position_name, dg.title AS designation_title
+                       FROM users u
+                       LEFT JOIN employees e ON e.id = u.employee_id
+                       LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                       WHERE u.username = ? AND u.is_active = 1 LIMIT 1";
+        try {
+            $stmt = $pdo->prepare($userSelect);
+            $stmt->execute([$username]);
+        } catch (PDOException $e) {
+            $stmt = $pdo->prepare("SELECT u.*, e.id AS employee_row_id, e.first_name, e.last_name,
+                                         e.position_name, NULL AS designation_title
+                                  FROM users u
+                                  LEFT JOIN employees e ON e.id = u.employee_id
+                                  WHERE u.username = ? AND u.is_active = 1 LIMIT 1");
+            $stmt->execute([$username]);
+        }
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
         $passwordOk = false;
@@ -281,6 +322,8 @@ if (!empty($data->username) && !empty($data->password)) {
             if ($displayName === '') {
                 $displayName = $user['username'];
             }
+            $accessFlags = loginAccessFlags($pdo, (int)$user['id'], $user['role'], $companyId);
+            $jabatanAsli = loginJabatan($user, $accessFlags['is_slt'], $user['role']);
 
             $_SESSION = array();
             $_SESSION['user_id'] = (int)$user['id'];
@@ -315,7 +358,12 @@ if (!empty($data->username) && !empty($data->password)) {
                         "company_code" => $responseCompanyCode,
                         "company_name" => $responseCompanyName,
                         "nama_lengkap" => $displayName,
-                        "is_leave_leader" => (new LeaveLeaderService())->isLeader((int)$user['id'])
+                        "jabatan" => $jabatanAsli,
+                        "position_name" => $jabatanAsli,
+                        "is_leave_leader" => (new LeaveLeaderService())->isLeader((int)$user['id'], $companyId),
+                        "is_hr" => $accessFlags['is_hr'],
+                        "is_slt" => $accessFlags['is_slt'],
+                        "can_approve" => $accessFlags['can_approve']
                     ]
                 ]
             ]);
@@ -367,6 +415,7 @@ if (!empty($data->username) && !empty($data->password)) {
             // Tidak ada employee_id palsu untuk admin.
             $employeeId = null;
 
+            $adminAccessFlags = loginAccessFlags($pdo, (int)$userId, 'hr', $companyId);
             $_SESSION = array();
             $_SESSION['user_role'] = 'hr';
             $_SESSION['user_name'] = $admin['name'];
@@ -400,7 +449,12 @@ if (!empty($data->username) && !empty($data->password)) {
                         "company_code" => $company ? $company['company_code'] : null,
                         "company_name" => $company ? $company['company_name'] : null,
                         "nama_lengkap" => $admin['name'],
-                        "is_leave_leader" => (new LeaveLeaderService())->isLeader($userId)
+                        "jabatan" => 'HR',
+                        "position_name" => 'HR',
+                        "is_leave_leader" => (new LeaveLeaderService())->isLeader((int)$userId, $companyId),
+                        "is_hr" => $adminAccessFlags['is_hr'],
+                        "is_slt" => $adminAccessFlags['is_slt'],
+                        "can_approve" => $adminAccessFlags['can_approve']
                     ]
                 ]
             ]);

@@ -37,6 +37,26 @@ class AttendanceReportService
         return $stmt && $stmt->fetch() !== false;
     }
 
+    private function secondClockInFullWib($value, $tanggal = null)
+    {
+        $value = trim((string)$value);
+        if ($value === '' || $value === '00:00:00') {
+            return null;
+        }
+        try {
+            $tz = new DateTimeZone(Config::TIMEZONE);
+            $tanggal = $tanggal ?: Config::companyToday();
+            if (preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/', $value)) {
+                $dt = new DateTimeImmutable($value, $tz);
+            } else {
+                $dt = new DateTimeImmutable($tanggal . ' ' . substr($value, 0, 8), $tz);
+            }
+            return $dt->setTimezone($tz)->format('Y-m-d H:i:s');
+        } catch (Exception $e) {
+            return $value;
+        }
+    }
+
     private function pickColumn($table, array $candidates)
     {
         foreach ($candidates as $column) {
@@ -183,9 +203,13 @@ class AttendanceReportService
                 'selfie_out_path' => isset($row['selfie_out_path']) ? $row['selfie_out_path'] : null,
                 'selfie_in_url' => !empty($row['selfie_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=in' : null,
                 'selfie_out_url' => !empty($row['selfie_out_path']) ? 'selfie.php?id=' . (int)$row['id'] . '&type=out' : null,
-                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'has_second_clock_in' => !empty($row['second_clock_in']),
+                'second_clock_in' => $this->secondClockInFullWib(
+                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
+                    isset($row['tanggal']) ? $row['tanggal'] : null
+                ),
                 'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
                     : null,
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
@@ -275,9 +299,13 @@ class AttendanceReportService
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=in&scope=admin' : null,
                 'selfie_out_url' => !empty($row['selfie_pulang'])
                     ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin' : null,
-                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'has_second_clock_in' => !empty($row['second_clock_in']),
+                'second_clock_in' => $this->secondClockInFullWib(
+                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
+                    isset($row['date']) ? $row['date'] : null
+                ),
                 'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
+                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
                     : null,
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
@@ -457,7 +485,11 @@ class AttendanceReportService
                 'work_duration' => ($clockOut !== null && $workDuration !== null) ? $workDuration : '-',
                 'status' => $status,
                 'location_name' => $this->resolveHistoryLocationName($row, $locations),
-                'second_clock_in' => isset($row['second_clock_in']) ? AttendanceService::normalizedTime($row['second_clock_in']) : null,
+                'has_second_clock_in' => !empty($row['second_clock_in']),
+                'second_clock_in' => $this->secondClockInFullWib(
+                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
+                    isset($row['date']) ? $row['date'] : null
+                ),
                 'second_selfie_url' => !empty($row['second_selfie_path'])
                     ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
                     : null,

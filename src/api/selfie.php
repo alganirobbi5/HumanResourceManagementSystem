@@ -102,8 +102,9 @@ if ($isSecondRequest && $method === 'POST') {
         }
     }
 
-    $updates = array('second_clock_in = NOW()');
-    $values = array();
+    $secondClockIn = Config::companyNow()->format('Y-m-d H:i:s');
+    $updates = array('second_clock_in = ?');
+    $values = array($secondClockIn);
     $secondValues = array(
         'second_selfie_path' => $selfie['path'],
         'second_selfie_mime_type' => $selfie['mime_type'],
@@ -137,7 +138,7 @@ if ($isSecondRequest && $method === 'POST') {
         'data' => array(
             'id' => (int)$absen['id'],
             'has_second_clock_in' => true,
-            'second_clock_in' => Config::companyNow()->format('H:i:s'),
+            'second_clock_in' => $secondClockIn,
             'second_selfie_url' => AttendanceService::absoluteSelfieUrl($relativeUrl),
             'second_latitude' => $latitude,
             'second_longitude' => $longitude,

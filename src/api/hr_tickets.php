@@ -20,7 +20,7 @@ $companyId = Auth::companyId();
 $companyKeyValue = (int)$companyId;
 $userId = (int)Auth::userId();
 $employeeId = (int)(Auth::employeeId() ?? 0);
-$isHr = Auth::isHr();
+$isHr = Auth::isHr() || Auth::isSlt();
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 

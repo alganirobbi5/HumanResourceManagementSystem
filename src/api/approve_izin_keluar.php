@@ -18,8 +18,8 @@ require_once __DIR__ . '/../service/LeaveLeaderService.php';
 $user = Auth::requireApi();
 $leaderUserId = (int)$user['id'];
 $leaders = new LeaveLeaderService();
-if (!$leaders->isLeader($leaderUserId, Auth::companyId())) {
-    Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
+if (!$leaders->canApprove($leaderUserId, Auth::companyId())) {
+    Json::error('Anda tidak memiliki izin menyetujui izin keluar', 403);
 }
 
 $data = Json::readRequest();

@@ -12,6 +12,26 @@ require_once __DIR__ . '/../common/AttendanceSchema.php';
 
 date_default_timezone_set('Asia/Jakarta');
 
+function statusAbsenFullWib($value, $tanggal = null)
+{
+    $value = trim((string)$value);
+    if ($value === '' || $value === '00:00:00') {
+        return null;
+    }
+    $tz = new DateTimeZone('Asia/Jakarta');
+    $tanggal = $tanggal ?: Config::companyToday();
+    try {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/', $value)) {
+            $dt = new DateTimeImmutable($value, $tz);
+        } else {
+            $dt = new DateTimeImmutable($tanggal . ' ' . substr($value, 0, 8), $tz);
+        }
+        return $dt->setTimezone($tz)->format('Y-m-d H:i:s');
+    } catch (Exception $e) {
+        return $value;
+    }
+}
+
 $user = Auth::requireApi();
 $employee_id = $user['employee_id'];
 $companyId = Auth::companyId();
@@ -85,7 +105,7 @@ if (!$employee_id) {
                 "selfie_in_url" => $statusAdmin['selfie_in_url'],
                 "selfie_out_url" => $statusAdmin['selfie_out_url'],
                 "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
-                "second_clock_in" => isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null,
+                "second_clock_in" => statusAbsenFullWib(isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null),
                 "second_selfie_url" => isset($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : null,
                 "second_latitude" => isset($statusAdmin['second_latitude']) ? $statusAdmin['second_latitude'] : null,
                 "second_longitude" => isset($statusAdmin['second_longitude']) ? $statusAdmin['second_longitude'] : null,
@@ -216,7 +236,7 @@ if ($absen) {
             "selfie_in_url" => !empty($absen['selfie_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=in' : null,
             "selfie_out_url" => !empty($absen['selfie_out_path']) ? 'selfie.php?id=' . (int)$absen['id'] . '&type=out' : null,
             "has_second_clock_in" => $hasSecondClockIn,
-            "second_clock_in" => $hasSecondClockIn ? AttendanceService::normalizedTime($absen['second_clock_in']) : null,
+            "second_clock_in" => statusAbsenFullWib($hasSecondClockIn ? $absen['second_clock_in'] : null, $tanggal),
             "second_selfie_url" => !empty($absen['second_selfie_path'])
                 ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in')
                 : null,

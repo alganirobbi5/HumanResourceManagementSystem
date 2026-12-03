@@ -14,10 +14,13 @@ $effective = EffectivePositionService::resolve(
     isset($user['position_name']) ? $user['position_name'] : '',
     $designationTitle,
     $isLeader,
-    Auth::role()
+    isset($user['role']) ? $user['role'] : '',
+    $designationTitle
 );
 $positionName = $effective['position_name'];
 $designationTitle = $effective['designation_title'];
+$isHr = Auth::isHr();
+$isSlt = Auth::isSlt();
 
 Json::ok('OK', array(
     'data' => array(
@@ -29,6 +32,10 @@ Json::ok('OK', array(
         'company_name' => Auth::companyName(),
         'display_name' => $user['display_name'],
         'phone' => isset($user['phone']) ? (string)$user['phone'] : '',
+        'jabatan' => $effective['jabatan'],
+        'is_hr' => $isHr,
+        'is_slt' => $isSlt,
+        'can_approve' => ($isHr || $isSlt),
         'is_leave_leader' => $isLeader,
         'employee' => $user['employee_id'] ? array(
             'id' => (int)$user['employee_id'],

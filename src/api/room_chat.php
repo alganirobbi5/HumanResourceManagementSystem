@@ -94,7 +94,28 @@ function chatResolveAccountTimezone(PDO $pdo, array $user, $companyKey)
     return $tz;
 }
 
+function chatResolveStoredTimezone(PDO $pdo)
+{
+    try {
+        $dbNow = $pdo->query('SELECT NOW()')->fetchColumn();
+        $utcNow = gmdate('Y-m-d H:i:s');
+        if ($dbNow !== false && $dbNow !== '') {
+            $dbDt = new DateTimeImmutable((string)$dbNow, new DateTimeZone('UTC'));
+            $utcDt = new DateTimeImmutable($utcNow, new DateTimeZone('UTC'));
+            $diff = $dbDt->getTimestamp() - $utcDt->getTimestamp();
+            $offsetMinutes = (int)round($diff / 60);
+            $sign = $offsetMinutes < 0 ? '-' : '+';
+            $abs = abs($offsetMinutes);
+            return $sign . str_pad((string)intdiv($abs, 60), 2, '0', STR_PAD_LEFT)
+                . ':' . str_pad((string)($abs % 60), 2, '0', STR_PAD_LEFT);
+        }
+    } catch (Exception $e) {
+    }
+    return 'UTC';
+}
+
 $accountTimezone = chatResolveAccountTimezone($pdo, $user, $companyKey);
+$storedTimezone = chatResolveStoredTimezone($pdo);
 date_default_timezone_set($accountTimezone);
 
 function chatEnsureColumn(PDO $pdo, $table, $column, $definition)
@@ -173,6 +194,8 @@ function chatEnsureSchema(PDO $pdo)
     chatEnsureColumn($pdo, 'chat_messages', 'created_at', 'DATETIME NULL');
     chatEnsureColumn($pdo, 'chat_messages', 'reply_to_id', 'INT NULL');
     chatEnsureColumn($pdo, 'chat_messages', 'is_forwarded', 'TINYINT(1) NOT NULL DEFAULT 0');
+    chatEnsureColumn($pdo, 'chat_messages', 'sender_id', 'INT NULL');
+    chatEnsureColumn($pdo, 'chat_messages', 'employee_id', 'INT NULL');
 }
 
 function chatEnsureGroupSchema(PDO $pdo)
@@ -194,31 +217,35 @@ function chatEnsureGroupSchema(PDO $pdo)
 chatEnsureSchema($pdo);
 chatEnsureGroupSchema($pdo);
 
-function chatFormatTime($dt, $tz)
+function chatFormatTime($dt, $tz, $sourceTz = null)
 {
     if ($dt === null || $dt === '') return array(null, null);
     try {
-        $d = new DateTime($dt, new DateTimeZone($tz));
-        $d->setTimezone(new DateTimeZone($tz));
+        $source = $sourceTz !== null && $sourceTz !== '' ? $sourceTz : 'UTC';
+        $d = new DateTimeImmutable((string)$dt, new DateTimeZone($source));
+        $d = $d->setTimezone(new DateTimeZone($tz));
         return array($d->format(DateTimeInterface::ATOM), $d->format('H:i'));
     } catch (Exception $e) {
         return array((string)$dt, null);
     }
 }
 
-function chatNow($tz)
+function chatNow($tz, $sourceTz = null)
 {
     try {
-        return (new DateTime('now', new DateTimeZone($tz)))->format('Y-m-d H:i:s');
+        $source = $sourceTz !== null && $sourceTz !== '' ? $sourceTz : 'UTC';
+        return (new DateTimeImmutable('now', new DateTimeZone($tz)))
+            ->setTimezone(new DateTimeZone($source))
+            ->format('Y-m-d H:i:s');
     } catch (Exception $e) {
-        return date('Y-m-d H:i:s');
+        return gmdate('Y-m-d H:i:s');
     }
 }
 
-function chatMarkRoomRead(PDO $pdo, $roomId, $userId, $tz)
+function chatMarkRoomRead(PDO $pdo, $roomId, $userId, $tz, $sourceTz = null)
 {
     try {
-        $now = chatNow($tz);
+        $now = chatNow($tz, $sourceTz);
         $stmt = $pdo->prepare(
             'INSERT IGNORE INTO room_chat_reads (message_id, user_id, read_at)
              SELECT m.id, ?, ? FROM chat_messages m
@@ -291,7 +318,54 @@ function chatReplyPreview(PDO $pdo, $replyToId, $tz)
     }
 }
 
-function chatShapeMessage(PDO $pdo, array $room, array $message, $userId, $tz)
+function chatMessageSenderId(array $message)
+{
+    foreach (array('sender_user_id', 'sender_id', 'user_id') as $key) {
+        if (isset($message[$key]) && (int)$message[$key] > 0) {
+            return (int)$message[$key];
+        }
+    }
+    return 0;
+}
+
+function chatMessageIsMine(array $message, $userId, array $viewer)
+{
+    $userId = (int)$userId;
+    foreach (array('sender_user_id', 'sender_id', 'user_id') as $key) {
+        if (isset($message[$key]) && (int)$message[$key] > 0 && (int)$message[$key] === $userId) {
+            return true;
+        }
+    }
+    $viewerEmployeeId = isset($viewer['employee_id']) ? (int)$viewer['employee_id'] : 0;
+    if ($viewerEmployeeId > 0) {
+        foreach (array('employee_id', 'sender_employee_id') as $key) {
+            if (isset($message[$key]) && (int)$message[$key] > 0 && (int)$message[$key] === $viewerEmployeeId) {
+                return true;
+            }
+        }
+    }
+    $explicitSender = chatMessageSenderId($message);
+    if ($explicitSender > 0 && $explicitSender !== $userId) {
+        return false;
+    }
+    $senderName = strtolower(trim((string)(isset($message['sender_name']) ? $message['sender_name'] : '')));
+    if ($senderName === '') {
+        return false;
+    }
+    $names = array();
+    foreach (array('display_name', 'username', 'first_name', 'last_name') as $key) {
+        if (isset($viewer[$key]) && trim((string)$viewer[$key]) !== '') {
+            $names[] = strtolower(trim((string)$viewer[$key]));
+        }
+    }
+    if (isset($viewer['first_name'], $viewer['last_name'])) {
+        $full = strtolower(trim((string)$viewer['first_name'] . ' ' . (string)$viewer['last_name']));
+        if ($full !== '') $names[] = $full;
+    }
+    return in_array($senderName, $names, true);
+}
+
+function chatShapeMessage(PDO $pdo, array $room, array $message, $userId, $tz, array $viewer, $sourceTz = null)
 {
     $msgText = isset($message['message']) ? (string)$message['message'] : '';
     $attPath = isset($message['attachment_path']) ? (string)$message['attachment_path'] : '';
@@ -301,11 +375,15 @@ function chatShapeMessage(PDO $pdo, array $room, array $message, $userId, $tz)
     if ($attUrl !== null) {
         $fileType = (strpos($attMime, 'image/') === 0) ? 'image' : 'document';
     }
-    $senderId = isset($message['sender_user_id']) ? (int)$message['sender_user_id'] : 0;
+    $senderId = chatMessageSenderId($message);
     $totalRecipients = chatTotalRecipients($pdo, $room, $message);
     $readCount = chatReadCount($pdo, (int)$message['id'], $senderId);
     $isReadByAll = ($totalRecipients > 0 && $readCount >= $totalRecipients);
-    list($createdIso, $timeLabel) = chatFormatTime(isset($message['created_at']) ? $message['created_at'] : null, $tz);
+    list($createdIso, $timeLabel) = chatFormatTime(
+        isset($message['created_at']) ? $message['created_at'] : null,
+        $tz,
+        $sourceTz
+    );
     $replyToId = isset($message['reply_to_id']) && $message['reply_to_id'] !== null ? (int)$message['reply_to_id'] : null;
     return array(
         'id' => (int)$message['id'],
@@ -319,7 +397,7 @@ function chatShapeMessage(PDO $pdo, array $room, array $message, $userId, $tz)
         'file_url' => $attUrl,
         'file_name' => isset($message['attachment_name']) ? $message['attachment_name'] : null,
         'file_type' => $fileType,
-        'is_mine' => ($senderId === (int)$userId),
+        'is_mine' => chatMessageIsMine($message, $userId, $viewer),
         'created_at' => isset($message['created_at']) ? $message['created_at'] : null,
         'created_at_iso' => $createdIso,
         'time_label' => $timeLabel,
@@ -616,7 +694,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 );
                 $rs->execute(array($messageId, (int)$msg['sender_user_id']));
                 foreach ($rs->fetchAll(PDO::FETCH_ASSOC) as $rr) {
-                    list($rIso, $rLabel) = chatFormatTime($rr['read_at'], $accountTimezone);
+                    list($rIso, $rLabel) = chatFormatTime($rr['read_at'], $accountTimezone, $storedTimezone);
                     $readers[] = array(
                         'user_id' => (int)$rr['user_id'],
                         'name' => (string)$rr['name'],
@@ -645,7 +723,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) {
                 Json::error('Room chat tidak ditemukan', 404);
             }
-            chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone);
+            chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
             $sql = 'SELECT * FROM chat_messages WHERE room_id = ?';
             $params = array($roomId);
             $afterId = isset($_GET['after_id']) ? (int)$_GET['after_id'] : 0;
@@ -664,7 +742,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 if ($msgText === '' && $attPath === '') {
                     continue;
                 }
-                $outMsgs[] = chatShapeMessage($pdo, $room, $message, $userId, $accountTimezone);
+                $outMsgs[] = chatShapeMessage($pdo, $room, $message, $userId, $accountTimezone, $user, $storedTimezone);
             }
             Json::ok('OK', array(
                 'data' => $outMsgs,
@@ -709,6 +787,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         foreach ($rooms as &$room) {
             $room['peer_user_id'] = isset($room['peer_user_id']) && $room['peer_user_id'] !== null ? (int)$room['peer_user_id'] : null;
             $room['is_group'] = in_array((string)$room['room_type'], array('company_general', 'group'), true);
+            list($lastIso, $lastLabel) = chatFormatTime(
+                isset($room['last_message_at']) ? $room['last_message_at'] : null,
+                $accountTimezone,
+                $storedTimezone
+            );
+            $room['last_message_at_iso'] = $lastIso;
+            $room['last_message_time_label'] = $lastLabel;
         }
         unset($room);
         $companyRoom = null;
@@ -730,6 +815,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 'room_name' => 'Ruang Obrolan Karyawan',
                 'last_message' => null,
                 'last_message_at' => null,
+                'last_message_at_iso' => null,
+                'last_message_time_label' => null,
                 'is_group' => true
             );
         }
@@ -850,6 +937,84 @@ try {
         Json::ok('Room chat siap digunakan', array('data' => $room));
     }
 
+    if ($action === 'delete_conversation') {
+        $roomId = isset($body['room_id']) ? (int)$body['room_id'] : 0;
+        $targetId = 0;
+        foreach (array('target_user_id', 'receiver_id', 'peer_user_id', 'user_id', 'with_user_id') as $targetKey) {
+            if (isset($body[$targetKey]) && (int)$body[$targetKey] > 0) {
+                $targetId = (int)$body[$targetKey];
+                break;
+            }
+        }
+        if ($roomId <= 0 && $targetId <= 0) {
+            Json::error('target_user_id atau room_id wajib diisi', 422);
+        }
+        if ($roomId > 0) {
+            $room = chatFindRoom($pdo, $companyKey, $roomId);
+            if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) {
+                Json::error('Room chat tidak ditemukan', 404);
+            }
+            if ((string)$room['room_type'] !== 'direct') {
+                Json::error('Hanya obrolan personal yang dapat dihapus', 422);
+            }
+            $targetId = (int)$room['user_one_id'] === $userId
+                ? (int)$room['user_two_id']
+                : (int)$room['user_one_id'];
+        }
+        if ($targetId <= 0 || $targetId === $userId) {
+            Json::error('target_user_id tidak valid', 422);
+        }
+        $targetStmt = $pdo->prepare(
+            'SELECT u.id, COALESCE(u.company_id, e.company_id, 0) AS company_id
+             FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+             WHERE u.id = ? AND u.is_active = 1 LIMIT 1'
+        );
+        $targetStmt->execute(array($targetId));
+        $targetRow = $targetStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$targetRow || (int)$targetRow['company_id'] !== $companyKey) {
+            Json::error('Pengguna tujuan tidak ditemukan dalam perusahaan yang sama', 404);
+        }
+        $one = min($userId, $targetId);
+        $two = max($userId, $targetId);
+        $find = $pdo->prepare(
+            'SELECT id FROM chat_rooms
+             WHERE company_id = ? AND room_type = "direct" AND user_one_id = ? AND user_two_id = ? ORDER BY id'
+        );
+        $find->execute(array($companyKey, $one, $two));
+        $roomIds = array();
+        foreach ($find->fetchAll(PDO::FETCH_COLUMN) as $foundRoomId) {
+            $foundRoomId = (int)$foundRoomId;
+            if ($roomId <= 0 || $foundRoomId === $roomId) {
+                $roomIds[] = $foundRoomId;
+            }
+        }
+        if (!$roomIds) {
+            Json::ok('Obrolan personal berhasil dihapus', array('data' => array(
+                'target_user_id' => $targetId, 'room_ids' => array(), 'deleted_count' => 0
+            )));
+        }
+        $placeholders = implode(', ', array_fill(0, count($roomIds), '?'));
+        $pdo->beginTransaction();
+        $reads = $pdo->prepare(
+            'DELETE FROM room_chat_reads WHERE message_id IN
+             (SELECT id FROM chat_messages WHERE room_id IN (' . $placeholders . '))'
+        );
+        $reads->execute($roomIds);
+        $messages = $pdo->prepare('DELETE FROM chat_messages WHERE room_id IN (' . $placeholders . ')');
+        $messages->execute($roomIds);
+        $deletedMessages = $messages->rowCount();
+        $roomsDelete = $pdo->prepare(
+            'DELETE FROM chat_rooms WHERE id IN (' . $placeholders . ') AND room_type = "direct" AND company_id = ?'
+        );
+        $roomsDelete->execute(array_merge($roomIds, array($companyKey)));
+        $pdo->commit();
+        Json::ok('Obrolan personal berhasil dihapus', array('data' => array(
+            'target_user_id' => $targetId,
+            'room_ids' => $roomIds,
+            'deleted_count' => (int)$deletedMessages
+        )));
+    }
+
     if ($action === 'send') {
         $roomId = isset($body['room_id']) ? (int)$body['room_id'] : 0;
         $message = isset($body['message']) ? trim((string)$body['message']) : '';
@@ -868,18 +1033,22 @@ try {
             $chk->execute(array($replyToId, $roomId));
             if (!$chk->fetch()) $replyToId = null;
         }
-        $now = chatNow($accountTimezone);
+        $now = chatNow($accountTimezone, $storedTimezone);
+        $senderEmployeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+        if ($senderEmployeeId <= 0) $senderEmployeeId = null;
         $pdo->beginTransaction();
         $stmt = $pdo->prepare(
             'INSERT INTO chat_messages
-             (room_id, company_id, sender_user_id, sender_name, sender_role, message,
+             (room_id, company_id, sender_user_id, sender_id, employee_id, sender_name, sender_role, message,
               attachment_name, attachment_path, attachment_mime, created_at, reply_to_id, is_forwarded)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)'
         );
         $stmt->execute(array(
             $roomId,
             $companyKey,
             $userId,
+            $userId,
+            $senderEmployeeId,
             $senderName,
             $role,
             $message !== '' ? mb_substr($message, 0, 5000) : null,
@@ -907,8 +1076,9 @@ try {
             'reply_to_id' => $replyToId,
             'is_forwarded' => 0,
             'created_at' => $now,
-            'created_at_iso' => chatFormatTime($now, $accountTimezone)[0],
-            'time_label' => chatFormatTime($now, $accountTimezone)[1],
+            'created_at_iso' => chatFormatTime($now, $accountTimezone, $storedTimezone)[0],
+            'time_label' => chatFormatTime($now, $accountTimezone, $storedTimezone)[1],
+            'is_mine' => true,
         )));
     }
 
@@ -917,7 +1087,7 @@ try {
         if ($roomId <= 0) Json::error('room_id wajib diisi', 422);
         $room = chatFindRoom($pdo, $companyKey, $roomId);
         if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) Json::error('Room chat tidak ditemukan', 404);
-        chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone);
+        chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
         Json::ok('OK', array('data' => array('room_id' => $roomId)));
     }
 
@@ -964,7 +1134,9 @@ try {
         if (!$src) Json::error('Pesan sumber tidak ditemukan', 404);
         $srcRoom = chatFindRoom($pdo, $companyKey, (int)$src['room_id']);
         if (!$srcRoom || !chatCanAccess($pdo, $srcRoom, $companyKey, $userId)) Json::error('Akses pesan sumber ditolak', 403);
-        $now = chatNow($accountTimezone);
+        $now = chatNow($accountTimezone, $storedTimezone);
+        $forwardEmployeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+        if ($forwardEmployeeId <= 0) $forwardEmployeeId = null;
         $createdIds = array();
         foreach ($targetsRaw as $t) {
             $targetRoomId = 0;
@@ -991,8 +1163,8 @@ try {
             if ($targetRoomId <= 0) continue;
             $targetRoom = chatFindRoom($pdo, $companyKey, $targetRoomId);
             if (!$targetRoom || !chatCanAccess($pdo, $targetRoom, $companyKey, $userId)) continue;
-            $ins = $pdo->prepare('INSERT INTO chat_messages (room_id, company_id, sender_user_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, created_at, reply_to_id, is_forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)');
-            $ins->execute(array($targetRoomId, $companyKey, $userId, $senderName, $role, $src['message'], $src['attachment_name'], $src['attachment_path'], $src['attachment_mime'], $now));
+            $ins = $pdo->prepare('INSERT INTO chat_messages (room_id, company_id, sender_user_id, sender_id, employee_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, created_at, reply_to_id, is_forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)');
+            $ins->execute(array($targetRoomId, $companyKey, $userId, $userId, $forwardEmployeeId, $senderName, $role, $src['message'], $src['attachment_name'], $src['attachment_path'], $src['attachment_mime'], $now));
             $createdIds[] = (int)$pdo->lastInsertId();
             $pdo->prepare('UPDATE chat_rooms SET updated_at = ? WHERE id = ? AND company_id = ?')->execute(array($now, $targetRoomId, $companyKey));
         }

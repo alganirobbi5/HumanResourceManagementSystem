@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/DBConnection.php';
 require_once __DIR__ . '/Json.php';
+require_once __DIR__ . '/../service/LeaveLeaderService.php';
 
 class Auth
 {
@@ -389,24 +390,48 @@ class Auth
         if (!$u || !isset($u['role'])) {
             return null;
         }
-        $role = strtolower(trim((string)$u['role']));
-        if ($role === 'employee' || $role === '') {
-            try {
-                require_once __DIR__ . '/../service/LeaveLeaderService.php';
-                $leaders = new LeaveLeaderService();
-                if ($leaders->isLeader((int)$u['id'], self::companyId())) {
-                    return 'leader';
-                }
-            } catch (Exception $e) {
-            }
-        }
-        return $role;
+        return strtolower(trim((string)$u['role']));
     }
 
     public static function isHr()
     {
         $u = self::identify();
-        return $u && $u['role'] === 'hr';
+        if (!$u || !isset($u['role'])) {
+            return false;
+        }
+        return in_array(strtolower(trim((string)$u['role'])), array('hr', 'hrd', 'admin'), true);
+    }
+
+    /** Terdaftar sebagai Leader/SLT atau berhak HR/Admin. */
+    public static function isSlt()
+    {
+        $u = self::identify();
+        if (!$u) {
+            return false;
+        }
+        if (in_array(strtolower(trim((string)$u['role'])), array('hr', 'hrd', 'admin', 'super_admin'), true)) {
+            return true;
+        }
+        try {
+            $leaders = new LeaveLeaderService();
+            return $leaders->isLeader((int)$u['id'], self::companyId());
+        } catch (Exception $e) {
+            return false;
+        }
+    }
+
+    public static function canApprove()
+    {
+        return self::isHr() || self::isSlt();
+    }
+
+    public static function requireApiApprover()
+    {
+        $u = self::requireApi();
+        if (!self::canApprove()) {
+            Json::error('Anda tidak memiliki izin persetujuan', 403);
+        }
+        return $u;
     }
 
     public static function isSuperAdmin()
@@ -473,7 +498,7 @@ class Auth
     public static function requireApiHr()
     {
         $u = self::requireApi();
-        if ($u['role'] !== 'hr') {
+        if (!self::isHr()) {
             Json::error('Anda tidak memiliki izin untuk melakukan aksi ini', 403);
         }
         return $u;

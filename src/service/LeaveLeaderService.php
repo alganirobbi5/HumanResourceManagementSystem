@@ -67,15 +67,30 @@ class LeaveLeaderService
 
     public function listLeaders($companyId = null)
     {
+        $designationSelect = 'NULL AS designation_title';
+        $designationJoin = '';
+        try {
+            if ($this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()) {
+                $designationSelect = 'dg.title AS designation_title';
+                $designationJoin = ' LEFT JOIN employee_designations dg ON dg.id = e.designation_id';
+            }
+        } catch (PDOException $e) {
+        }
+        $jabatanExpr = 'COALESCE(NULLIF(dg.title, ""), NULLIF(e.position_name, ""),'
+            . ' NULLIF(ll.jabatan, ""), ll.keterangan)';
+        if ($designationJoin === '') {
+            $jabatanExpr = 'COALESCE(NULLIF(e.position_name, ""), NULLIF(ll.jabatan, ""), ll.keterangan)';
+        }
         $sql = 'SELECT ll.id, ll.user_id, ll.employee_id, u.username,
                        CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
-                       e.position_name, d.name AS department_name, dv.name AS division_name,
-                       ll.keterangan,
-                       COALESCE(NULLIF(ll.jabatan, ""), ll.keterangan) AS jabatan,
+                       e.position_name, ' . $designationSelect . ',
+                       d.name AS department_name, dv.name AS division_name,
+                       ll.keterangan, ' . $jabatanExpr . ' AS jabatan,
                        ll.created_at
                 FROM leave_leaders ll
                 LEFT JOIN users u ON u.id = ll.user_id
-                LEFT JOIN employees e ON e.id = COALESCE(ll.employee_id, u.employee_id)
+                LEFT JOIN employees e ON e.id = COALESCE(ll.employee_id, u.employee_id)'
+                . $designationJoin . '
                 LEFT JOIN departments d ON d.id = e.department_id
                 LEFT JOIN divisions dv ON dv.id = e.division_id';
         $params = array();
@@ -99,7 +114,9 @@ class LeaveLeaderService
                 'user_id' => isset($row['user_id']) && $row['user_id'] !== null ? (int)$row['user_id'] : null,
                 'full_name' => $fullName,
                 'name' => $fullName,
+                'nama' => $fullName,
                 'user_name' => isset($row['username']) ? (string)$row['username'] : '',
+                'is_slt' => true,
                 'position_name' => isset($row['position_name']) ? (string)$row['position_name'] : '',
                 'division_name' => isset($row['division_name']) ? (string)$row['division_name'] : '',
                 'department_name' => isset($row['department_name']) ? (string)$row['department_name'] : '',
@@ -167,9 +184,21 @@ class LeaveLeaderService
             $current = $this->pdo->prepare('SELECT position_name, designation_id FROM employees WHERE id = ? LIMIT 1');
             $current->execute(array($employeeId));
             $emp = $current->fetch(PDO::FETCH_ASSOC);
+            $designationTitle = '';
+            if ($emp && !empty($emp['designation_id'])) {
+                try {
+                    $dg = $this->pdo->prepare('SELECT title FROM employee_designations WHERE id = ? LIMIT 1');
+                    $dg->execute(array((int)$emp['designation_id']));
+                    $designationTitle = trim((string)$dg->fetchColumn());
+                } catch (PDOException $e) {
+                    $designationTitle = '';
+                }
+            }
             if ($emp) {
                 $position = trim((string)$emp['position_name']);
-                if ($position === '' || strtolower($position) === 'employee') {
+                $positionIsGeneric = $position === '' || strtolower($position) === 'employee';
+                $designationIsGeneric = $designationTitle === '' || strtolower($designationTitle) === 'employee';
+                if ($positionIsGeneric && $designationIsGeneric) {
                     $leaderDesignationId = null;
                     try {
                         $designationTable = $this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()
@@ -299,7 +328,23 @@ class LeaveLeaderService
             $empStmt = $this->pdo->prepare('SELECT position_name, designation_id FROM employees WHERE id = ? LIMIT 1');
             $empStmt->execute(array($employeeId));
             $emp = $empStmt->fetch(PDO::FETCH_ASSOC);
-            if ($emp && strtolower(trim((string)$emp['position_name'])) === 'leader') {
+            $currentDesignationTitle = '';
+            if ($emp && !empty($emp['designation_id'])) {
+                try {
+                    $titleStmt = $this->pdo->prepare('SELECT title FROM employee_designations WHERE id = ? LIMIT 1');
+                    $titleStmt->execute(array((int)$emp['designation_id']));
+                    $currentDesignationTitle = trim((string)$titleStmt->fetchColumn());
+                } catch (PDOException $e) {
+                    $currentDesignationTitle = '';
+                }
+            }
+            $hasRealDesignation = $currentDesignationTitle !== ''
+                && strtolower($currentDesignationTitle) !== 'employee';
+            if ($emp && strtolower(trim((string)$emp['position_name'])) === 'leader' && $hasRealDesignation) {
+                $this->pdo->prepare('UPDATE employees SET position_name = ? WHERE id = ?')
+                    ->execute(array($currentDesignationTitle, (int)$employeeId));
+            }
+            if ($emp && strtolower(trim((string)$emp['position_name'])) === 'leader' && !$hasRealDesignation) {
                 $employeeDesignationId = null;
                 try {
                     $designationTable = $this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()
@@ -336,6 +381,24 @@ class LeaveLeaderService
         }
 
         return true;
+    }
+
+    public function canApprove($userId, $companyId = null)
+    {
+        if (!$userId) {
+            return false;
+        }
+        if ($this->isLeader($userId, $companyId)) {
+            return true;
+        }
+        try {
+            $stmt = $this->pdo->prepare('SELECT role FROM users WHERE id = ? AND is_active = 1 LIMIT 1');
+            $stmt->execute(array((int)$userId));
+            $role = strtolower(trim((string)$stmt->fetchColumn()));
+            return in_array($role, array('hr', 'hrd', 'admin', 'super_admin'), true);
+        } catch (PDOException $e) {
+            return false;
+        }
     }
 
     public function isLeader($userId, $companyId = null)

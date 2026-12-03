@@ -36,6 +36,13 @@ if ($method === 'GET') {
     $forceSelf = in_array($mineFlag, array('1', 'true', 'yes'), true);
     $employeeId = !empty($user['employee_id']) ? (int)$user['employee_id'] : null;
 
+    if ($scope === 'mine' || $forceSelf) {
+        if ($employeeId === null || $employeeId <= 0) {
+            Json::ok('OK', array('data' => array()));
+        }
+        Json::ok('OK', array('data' => $service->listByEmployee($employeeId, $status, $companyId, $filters)));
+    }
+
     if ($scope === 'leader' && !$forceSelf) {
         if (!$isLeader) {
             Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);

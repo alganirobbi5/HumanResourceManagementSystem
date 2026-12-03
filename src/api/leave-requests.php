@@ -14,12 +14,19 @@ $service = new LeaveService();
 $leaders = new LeaveLeaderService();
 $userId = Auth::userId();
 $companyId = Auth::companyId();
-$isHr = ($user['role'] === 'hr');
+$isHr = Auth::isHr();
 $leaderUserId = $isHr ? null : ($leaders->isLeader($userId, $companyId) ? $userId : null);
 
 if ($method === 'GET') {
     $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : 'me';
     $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+
+    if ($scope === 'mine') {
+        if (!$user['employee_id']) {
+            Json::error('Akun ini tidak terhubung ke data karyawan', 400);
+        }
+        Json::ok('OK', $service->mine($user['employee_id'], $page, 10, $companyId));
+    }
 
     if ($scope === 'leader') {
         if (!$leaders->isLeader((int)$user['id'], $companyId)) {

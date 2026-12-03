@@ -31,6 +31,15 @@ $emptyResult = array('data' => array(), 'pagination' => array(
     'total_pages' => 0
 ));
 
+if ($scope === 'mine' || $forceSelf) {
+    if ($employeeId === null || $employeeId <= 0) {
+        Json::ok('Riwayat cuti berhasil diambil', $emptyResult);
+    }
+    $selfFilters = $filters;
+    $selfFilters['scope'] = 'mine';
+    Json::ok('Riwayat cuti pribadi', $service->listLeavesPaged('self', $employeeId, $companyId, $selfFilters, $page, $limit, $isHr));
+}
+
 if ($scope === 'leader' && !$forceSelf) {
     if (!$isLeader) {
         Json::error(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);

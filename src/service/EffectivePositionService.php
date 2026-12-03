@@ -2,24 +2,30 @@
 
 class EffectivePositionService
 {
-    public static function resolve($position, $designation, $isLeader, $role)
+    public static function resolve($position, $designation, $isLeader, $role, $originalJabatan = '')
     {
         $position = trim((string)$position);
         $designation = trim((string)$designation);
         $role = strtolower(trim((string)$role));
+        $originalJabatan = trim((string)$originalJabatan);
 
         $custom = '';
-        if (!self::isGeneric($position)) {
+        $positionIsLeader = strtolower($position) === 'leader';
+        if (!self::isGeneric($position) && !$positionIsLeader) {
             $custom = $position;
         } elseif (!self::isGeneric($designation)) {
             $custom = $designation;
+        } elseif (!self::isGeneric($originalJabatan)) {
+            $custom = $originalJabatan;
+        } elseif (!self::isGeneric($position)) {
+            $custom = $position;
         }
 
         if ($custom !== '') {
             $value = $custom;
         } elseif ($isLeader || $role === 'leader') {
             $value = 'Leader';
-        } elseif (in_array($role, array('hr', 'super_admin'), true)) {
+        } elseif (in_array($role, array('hr', 'hrd', 'admin', 'super_admin'), true)) {
             $value = 'HR';
         } else {
             $value = 'Employee';

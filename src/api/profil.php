@@ -26,7 +26,8 @@ function profilApplyEffectivePosition(array &$profil)
         isset($profil['position_name']) ? $profil['position_name'] : '',
         $designation,
         !empty($profil['is_leader']),
-        isset($profil['role']) ? $profil['role'] : ''
+        isset($profil['role']) ? $profil['role'] : '',
+        $designation
     );
     $profil['position_name'] = $effective['position_name'];
     $profil['designation_title'] = $effective['designation_title'];
@@ -35,8 +36,19 @@ function profilApplyEffectivePosition(array &$profil)
     $profil['effective_position'] = $effective['effective_position'];
 }
 
+function profilAccessFlags()
+{
+    $isHr = Auth::isHr();
+    $isSlt = Auth::isSlt();
+    return array(
+        'is_hr' => $isHr,
+        'is_slt' => $isSlt,
+        'can_approve' => ($isHr || $isSlt),
+    );
+}
+
 $user = Auth::requireApi();
-$isHr = (isset($user['role']) && $user['role'] === 'hr');
+$isHr = Auth::isHr();
 $employee_id_from_client = isset($_GET['employee_id']) ? $_GET['employee_id'] : null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -191,6 +203,7 @@ if (!$isHr) {
     $profil['total_leave_yearly'] = $quota['total_leave_yearly'];
     $profil['used_leave'] = $quota['used_leave'];
 
+    $profil = array_merge($profil, profilAccessFlags());
     http_response_code(200);
     echo json_encode([
         "success" => true,
@@ -250,6 +263,7 @@ if ($isHr && $employee_id_from_client) {
     $profil['total_leave_yearly'] = $quota['total_leave_yearly'];
     $profil['used_leave'] = $quota['used_leave'];
 
+    $profil = array_merge($profil, profilAccessFlags());
     http_response_code(200);
     echo json_encode([
         "success" => true,
@@ -291,6 +305,7 @@ if ($isHr && !$employee_id_from_client) {
         $email = null;
     }
 
+    $adminAccessFlags = profilAccessFlags();
     Json::ok('Profil berhasil diambil', array('data' => array(
         'username' => $user['username'],
         'role' => $user['role'],
@@ -304,6 +319,9 @@ if ($isHr && !$employee_id_from_client) {
         'designation_title' => 'HR',
         'designation_name' => 'HR',
         'effective_position' => 'HR',
+        'is_hr' => $adminAccessFlags['is_hr'],
+        'is_slt' => $adminAccessFlags['is_slt'],
+        'can_approve' => $adminAccessFlags['can_approve'],
         'sisa_cuti' => 0,
         'full_name' => $user['display_name'],
         'remaining_leave' => 0,

@@ -11,11 +11,17 @@ require_once __DIR__ . '/../service/LeaveLeaderService.php';
 
 $user = Auth::requireApi();
 $leaderService = new LeaveLeaderService();
-$isHr = isset($user['role']) && $user['role'] === 'hr';
+$isHr = Auth::isHr();
 $companyId = Auth::companyId();
 $isLeader = $leaderService->isLeader(Auth::userId(), $companyId);
 if (!$isHr && !$isLeader) {
     Json::error('Anda tidak memiliki izin melihat daftar pengajuan cuti', 403);
+}
+$scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : '';
+$mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
+$forceSelf = $scope === 'mine' || in_array($mineFlag, array('1', 'true', 'yes'), true);
+if ($forceSelf && !(int)(isset($user['employee_id']) ? $user['employee_id'] : 0)) {
+    Json::error('Akun ini tidak terhubung ke data karyawan', 400);
 }
 
 $bulan = isset($_GET['bulan']) && $_GET['bulan'] !== '' ? (int)$_GET['bulan'] : null;
@@ -43,8 +49,13 @@ try {
 }
 $where = ($hasDeletedAt ? " WHERE l.deleted_at IS NULL" : " WHERE 1=1") . $where;
 
+if ($forceSelf) {
+    $where .= ' AND l.employee_id = ?';
+    $params[] = (int)$user['employee_id'];
+}
+
 // Leader hanya melihat pengajuan yang ditujukan kepadanya; HR melihat semua.
-if (!$isHr && $isLeader) {
+if (!$forceSelf && !$isHr && $isLeader) {
     $hasLeaderColumn = false;
     try {
         $col = $pdo->query("SHOW COLUMNS FROM leaves LIKE 'leader_user_id'");

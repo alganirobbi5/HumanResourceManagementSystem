@@ -305,8 +305,16 @@ class IzinKeluarService
             throw new InvalidArgumentException('Keputusan harus approved atau rejected', 422);
         }
         $leaderUserId = (int)$leaderUserId;
-        if (!$this->leaders->isLeader($leaderUserId)) {
-            throw new RuntimeException(LeaveLeaderService::NOT_LEADER_MESSAGE, 403);
+        if (!$this->leaders->canApprove($leaderUserId, $companyId)) {
+            throw new RuntimeException('Anda tidak memiliki izin menyetujui izin keluar', 403);
+        }
+        $isHrUser = false;
+        try {
+            $roleStmt = $this->pdo->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
+            $roleStmt->execute(array($leaderUserId));
+            $isHrUser = in_array(strtolower(trim((string)$roleStmt->fetchColumn())), array('hr', 'hrd', 'admin', 'super_admin'), true);
+        } catch (PDOException $e) {
+            $isHrUser = false;
         }
 
         $this->pdo->beginTransaction();
@@ -328,7 +336,7 @@ class IzinKeluarService
                 $this->pdo->rollBack();
                 throw new RuntimeException('Pengajuan sudah diproses sebelumnya', 409);
             }
-            if (!empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
+            if (!$isHrUser && !empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
                 $this->pdo->rollBack();
                 throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada Leader lain', 403);
             }

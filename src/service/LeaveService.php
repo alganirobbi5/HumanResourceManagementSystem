@@ -871,10 +871,19 @@ class LeaveService
 
     private function assertLeaderCanDecide($row, $approverUserId, $companyId = null)
     {
-        if (!$this->leaders->isLeader($approverUserId, $companyId)) {
-            throw new RuntimeException(self::NOT_LEADER_MESSAGE, 403);
+        if (!$this->leaders->canApprove($approverUserId, $companyId)) {
+            throw new RuntimeException('Anda tidak memiliki izin menyetujui pengajuan cuti', 403);
         }
-        if (!empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== (int)$approverUserId) {
+        $isHrUser = false;
+        try {
+            $stmt = $this->db->getPdo()->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
+            $stmt->execute(array((int)$approverUserId));
+            $isHrUser = in_array(strtolower(trim((string)$stmt->fetchColumn())), array('hr', 'hrd', 'admin', 'super_admin'), true);
+        } catch (Exception $e) {
+            $isHrUser = false;
+        }
+        if (!$isHrUser && !empty($row['leader_user_id'])
+            && (int)$row['leader_user_id'] !== (int)$approverUserId) {
             throw new RuntimeException('Pengajuan cuti ini ditujukan kepada Leader lain', 403);
         }
     }
