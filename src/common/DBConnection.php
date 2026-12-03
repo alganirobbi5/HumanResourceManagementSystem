@@ -167,10 +167,20 @@ class DBConnection
                     PDO::ATTR_TIMEOUT => 5,
                 ));
             } catch (Exception $e) {
+                error_log('DBConnection connect: ' . $e->getMessage());
                 if (self::$safeErrors) {
                     throw new RuntimeException('Database connection failed', 0, $e);
                 }
-                die('Erreur : ' . $e->getMessage());
+                if (!headers_sent()) {
+                    header('Content-Type: application/json; charset=utf-8');
+                    http_response_code(500);
+                }
+                echo json_encode(array(
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Koneksi database gagal',
+                ));
+                exit;
             }
         }
 
