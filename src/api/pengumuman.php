@@ -5,8 +5,16 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 
 header("Access-Control-Allow-Origin: *");
+header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin");
+header("Access-Control-Max-Age: 86400");
 header("Content-Type: application/json; charset=UTF-8");
 header('Cache-Control: no-store');
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
 
 $user = Auth::identify();
 $companyId = $user ? Auth::companyId() : null;
@@ -131,25 +139,6 @@ try {
         }
         foreach ($targetsByNotice as $nid => $info) {
             $targetsByNotice[$nid]['recipient_count'] = count($info['recipients']);
-        }
-    }
-
-    $noticeIds = array();
-    foreach ($rows as $r) { $noticeIds[] = (int)$r['id']; }
-    $targetsByNotice = array();
-    if ($hasNoticeTargets && !empty($noticeIds)) {
-        $ph = implode(',', array_fill(0, count($noticeIds), '?'));
-        $targetStmt = $pdo->prepare(
-            'SELECT nt.notice_id, nt.employee_id, nt.user_id, e.first_name, e.last_name, e.user_name, e.company_id
-             FROM notice_targets nt
-             LEFT JOIN employees e ON e.id = nt.employee_id
-             WHERE nt.notice_id IN (' . $ph . ')'
-        );
-        $targetStmt->execute($noticeIds);
-        foreach ($targetStmt->fetchAll(PDO::FETCH_ASSOC) as $target) {
-            $nid = (int)$target['notice_id'];
-            if (!isset($targetsByNotice[$nid])) $targetsByNotice[$nid] = array();
-            $targetsByNotice[$nid][] = $target;
         }
     }
 
