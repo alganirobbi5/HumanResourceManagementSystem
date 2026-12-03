@@ -100,13 +100,28 @@ function paySlipEnsureSchema(PDO $pdo)
     }
 }
 
-function paySlipUrl($path)
+function paySlipAbsoluteUrl($path)
 {
-    $path = (string)$path;
+    $path = trim(str_replace('\\', '/', (string)$path));
     if ($path === '' || strpos($path, 'data:') === 0) {
         return null;
     }
-    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+    $path = ltrim($path, '/');
+    $base = 'https://hris.deswaintegragroup.id/HRM';
+    $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
+    $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
+    $pos = strpos($script, '/src/api/');
+    $prefix = $pos !== false ? substr($script, 0, $pos) : '/HRM';
+    if ($host !== '') {
+        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $base = $scheme . '://' . $host . $prefix;
+    }
+    return rtrim($base, '/') . '/' . $path;
+}
+
+function paySlipUrl($path)
+{
+    return paySlipAbsoluteUrl($path);
 }
 
 function paySlipSelect()
@@ -120,6 +135,7 @@ function paySlipPrepareRow(array $row)
 {
     $filePath = isset($row['file_path']) ? (string)$row['file_path'] : '';
     $fileName = isset($row['file_name']) ? (string)$row['file_name'] : '';
+    $ext = $fileName !== '' ? strtolower(pathinfo($fileName, PATHINFO_EXTENSION)) : '';
     return array(
         'id' => isset($row['id']) ? (int)$row['id'] : 0,
         'company_id' => isset($row['company_id']) ? (int)$row['company_id'] : 0,
@@ -131,6 +147,8 @@ function paySlipPrepareRow(array $row)
         'file_url' => paySlipUrl($filePath),
         'file_name' => $fileName,
         'nama_file' => $fileName,
+        'file_ext' => $ext !== '' ? $ext : null,
+        'file_type' => $ext !== '' ? $ext : null,
         'created_at' => isset($row['created_at']) ? (string)$row['created_at'] : null,
         'updated_at' => isset($row['updated_at']) ? (string)$row['updated_at'] : null,
         'employee_name' => isset($row['employee_name']) ? (string)$row['employee_name'] : ''
@@ -151,53 +169,60 @@ function paySlipFetchRow(PDO $pdo, $id, $companyId)
     return $row === false ? null : $row;
 }
 
-function paySlipMimeMap()
+function paySlipEnsureUploadDir()
 {
-    return array(
-        'pdf' => 'application/pdf',
-        'doc' => 'application/msword',
-        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'jpg' => 'image/jpeg',
-        'jpeg' => 'image/jpeg',
-        'png' => 'image/png'
-    );
+    $dir = __DIR__ . '/../../uploads/pay_slips';
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+        throw new RuntimeException('Folder slip gaji tidak tersedia', 500);
+    }
+    @chmod($dir, 0775);
+    $htaccess = $dir . DIRECTORY_SEPARATOR . '.htaccess';
+    if (!is_file($htaccess)) {
+        $rules = "Options -Indexes\n"
+            . "<FilesMatch \"\\.(php|phtml|php3|php4|php5|phps|cgi|pl|py|sh|exe|bat)$\">\n"
+            . "  <IfModule mod_authz_core.c>\n"
+            . "    Require all denied\n"
+            . "  </IfModule>\n"
+            . "  <IfModule !mod_authz_core.c>\n"
+            . "    Deny from all\n"
+            . "  </IfModule>\n"
+            . "  SetHandler default-handler\n"
+            . "</FilesMatch>\n";
+        @file_put_contents($htaccess, $rules);
+    }
+    return $dir;
 }
 
-function paySlipMimeForExtension($ext)
+function paySlipSanitizeOriginalName($original)
 {
-    $map = paySlipMimeMap();
-    return isset($map[$ext]) ? $map[$ext] : 'application/octet-stream';
-}
-
-function paySlipExtensionForMime($mime)
-{
-    $ext = array_search((string)$mime, paySlipMimeMap(), true);
-    return $ext === false ? '' : (string)$ext;
+    $original = basename((string)$original);
+    $original = preg_replace('/[\x00-\x1F\x7F]/u', '_', $original);
+    $original = str_replace(array('/', '\\', chr(0)), '_', $original);
+    $original = trim((string)$original);
+    if ($original === '' || $original === '.' || $original === '..') {
+        return 'file';
+    }
+    return $original;
 }
 
 function paySlipStoreFileBytes($original, $bytes, $mimeHint = '')
 {
-    $original = basename((string)$original);
+    $original = paySlipSanitizeOriginalName($original);
     $bytes = (string)$bytes;
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('File slip gaji tidak valid', 422);
     }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('File slip gaji terlalu besar (maksimal 10 MB)', 422);
+    $maxBytes = 25 * 1024 * 1024;
+    if (strlen($bytes) > $maxBytes) {
+        throw new InvalidArgumentException('File slip gaji terlalu besar (maksimal 25 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if (!in_array($ext, array_keys(paySlipMimeMap()), true)) {
-        throw new InvalidArgumentException('Jenis file slip gaji tidak didukung', 422);
+    $ext = preg_replace('/[^a-z0-9]/', '', $ext);
+    $dir = paySlipEnsureUploadDir();
+    $storedName = 'payslip_' . date('YmdHis') . '_' . bin2hex(random_bytes(6));
+    if ($ext !== '') {
+        $storedName .= '.' . $ext;
     }
-    $dir = __DIR__ . '/../../uploads/pay_slips';
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !@mkdir($dir, 0777, true)) {
-        throw new RuntimeException('Folder slip gaji tidak tersedia', 500);
-    }
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'slip.' . $ext;
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
     $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
     if (@file_put_contents($destination, $bytes) === false) {
         throw new RuntimeException('Gagal menyimpan file slip gaji', 500);
@@ -206,13 +231,10 @@ function paySlipStoreFileBytes($original, $bytes, $mimeHint = '')
     if ($mime === '' || strpos($mime, '/') === false) {
         $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
     }
-    if ($mime === '' || $mime === 'application/octet-stream') {
-        $mime = paySlipMimeForExtension($ext);
-    }
     return array(
         'name' => $original,
         'path' => 'uploads/pay_slips/' . $storedName,
-        'mime' => $mime
+        'mime' => $mime !== '' ? $mime : 'application/octet-stream'
     );
 }
 
@@ -226,7 +248,7 @@ function paySlipSaveFile(array $file)
     $err = (int)(isset($file['error']) ? $file['error'] : 0);
     if ($err !== UPLOAD_ERR_OK) {
         if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
-            throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            throw new InvalidArgumentException('Ukuran file melebihi batas server (maks 25 MB)', 422);
         }
         throw new InvalidArgumentException('Gagal mengunggah file slip gaji', 422);
     }
@@ -307,8 +329,7 @@ function paySlipResolveFile(array $body)
             continue;
         }
         if ($name === '') {
-            $ext = paySlipExtensionForMime($mime);
-            $name = $ext !== '' ? 'slip.' . $ext : 'slip.pdf';
+            $name = 'slip';
         }
         return paySlipStoreFileBytes($name, $bytes, $mime);
     }
@@ -319,8 +340,7 @@ function paySlipResolveFile(array $body)
         $bytes = paySlipDecodeDataUrl($body['file_data'], $mime);
         if ($bytes !== null) {
             if ($name === '') {
-                $ext = paySlipExtensionForMime($mime);
-                $name = $ext !== '' ? 'slip.' . $ext : 'slip.pdf';
+                $name = 'slip';
             }
             return paySlipStoreFileBytes($name, $bytes, $mime);
         }
