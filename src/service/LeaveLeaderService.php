@@ -65,22 +65,47 @@ class LeaveLeaderService
         }
     }
 
+    private function hasColumn($table, $column)
+    {
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1'
+            );
+            $stmt->execute(array($table, $column));
+            return $stmt->fetchColumn() !== false;
+        } catch (PDOException $e) {
+            try {
+                return (bool)$this->pdo->query("SHOW COLUMNS FROM `" . str_replace('`', '', $table) . "` LIKE '" . str_replace("'", '', $column) . "'")->fetch();
+            } catch (PDOException $e2) {
+                return false;
+            }
+        }
+    }
+
+    private function employeeJabatanExpr($empAlias = 'e', $desigAlias = 'dg', $leaderAlias = 'll')
+    {
+        $parts = array();
+        if ($this->hasColumn('employees', 'jabatan')) $parts[] = 'NULLIF(' . $empAlias . '.jabatan, "")';
+        if ($this->hasColumn('employees', 'position_name')) $parts[] = 'NULLIF(' . $empAlias . '.position_name, "")';
+        if ($this->hasColumn('employees', 'position')) $parts[] = 'NULLIF(' . $empAlias . '.position, "")';
+        if ($desigAlias !== null && $this->hasColumn('employee_designations', 'title')) $parts[] = 'NULLIF(' . $desigAlias . '.title, "")';
+        if ($leaderAlias !== null && $this->hasColumn('leave_leaders', 'jabatan')) $parts[] = 'NULLIF(' . $leaderAlias . '.jabatan, "")';
+        if ($leaderAlias !== null && $this->hasColumn('leave_leaders', 'keterangan')) $parts[] = 'NULLIF(' . $leaderAlias . '.keterangan, "")';
+        $parts[] = '""';
+        return 'COALESCE(' . implode(', ', $parts) . ')';
+    }
+
     public function listLeaders($companyId = null)
     {
         $designationSelect = 'NULL AS designation_title';
         $designationJoin = '';
-        try {
-            if ($this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()) {
-                $designationSelect = 'dg.title AS designation_title';
-                $designationJoin = ' LEFT JOIN employee_designations dg ON dg.id = e.designation_id';
-            }
-        } catch (PDOException $e) {
+        $hasDesig = $this->hasColumn('employee_designations', 'title');
+        $hasDesigId = $this->hasColumn('employees', 'designation_id');
+        if ($hasDesig && $hasDesigId) {
+            $designationSelect = 'dg.title AS designation_title';
+            $designationJoin = ' LEFT JOIN employee_designations dg ON dg.id = e.designation_id';
         }
-        $jabatanExpr = 'COALESCE(NULLIF(dg.title, ""), NULLIF(e.position_name, ""),'
-            . ' NULLIF(ll.jabatan, ""), ll.keterangan)';
-        if ($designationJoin === '') {
-            $jabatanExpr = 'COALESCE(NULLIF(e.position_name, ""), NULLIF(ll.jabatan, ""), ll.keterangan)';
-        }
+        $jabatanExpr = $this->employeeJabatanExpr('e', ($hasDesig && $hasDesigId) ? 'dg' : null, 'll');
         $sql = 'SELECT ll.id, ll.user_id, ll.employee_id, u.username,
                        CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
                        e.position_name, ' . $designationSelect . ',
@@ -107,6 +132,7 @@ class LeaveLeaderService
             if ($fullName === '') {
                 $fullName = (string)(isset($row['username']) ? $row['username'] : '');
             }
+            $jabatan = trim((string)(isset($row['jabatan']) ? $row['jabatan'] : ''));
             $result[] = array(
                 'id' => isset($row['id']) ? (int)$row['id'] : 0,
                 'leave_leader_id' => isset($row['id']) ? (int)$row['id'] : 0,
@@ -120,7 +146,8 @@ class LeaveLeaderService
                 'position_name' => isset($row['position_name']) ? (string)$row['position_name'] : '',
                 'division_name' => isset($row['division_name']) ? (string)$row['division_name'] : '',
                 'department_name' => isset($row['department_name']) ? (string)$row['department_name'] : '',
-                'jabatan' => isset($row['jabatan']) ? (string)$row['jabatan'] : '',
+                'jabatan' => $jabatan,
+                'position' => $jabatan,
                 'keterangan' => isset($row['keterangan']) ? (string)$row['keterangan'] : '',
                 'created_at' => isset($row['created_at']) ? (string)$row['created_at'] : ''
             );
@@ -130,11 +157,16 @@ class LeaveLeaderService
 
     public function listEligibleUsers($companyId = null)
     {
+        $hasDesig = $this->hasColumn('employee_designations', 'title') && $this->hasColumn('employees', 'designation_id');
+        $jabatanExpr = $this->employeeJabatanExpr('e', $hasDesig ? 'dg' : null, null);
         $sql = 'SELECT u.id AS user_id, u.username, u.employee_id,
-                       CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap
-                FROM users u
-                LEFT JOIN employees e ON e.id = u.employee_id
-                LEFT JOIN leave_leaders ll ON ll.user_id = u.id
+                       CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
+                       ' . $jabatanExpr . ' AS jabatan'
+                . ($hasDesig ? ', dg.title AS designation_title' : ', NULL AS designation_title')
+                . ' FROM users u
+                LEFT JOIN employees e ON e.id = u.employee_id'
+                . ($hasDesig ? ' LEFT JOIN employee_designations dg ON dg.id = e.designation_id' : '')
+                . ' LEFT JOIN leave_leaders ll ON ll.user_id = u.id
                 WHERE u.is_active = 1 AND u.employee_id IS NOT NULL AND ll.id IS NULL';
         $params = array();
         if ($companyId !== null) {
@@ -143,7 +175,14 @@ class LeaveLeaderService
         }
         $stmt = $this->pdo->prepare($sql . ' ORDER BY u.id');
         $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as &$r) {
+            $jab = trim((string)(isset($r['jabatan']) ? $r['jabatan'] : ''));
+            $r['jabatan'] = $jab;
+            $r['position'] = $jab;
+        }
+        unset($r);
+        return $rows;
     }
 
     public function addLeader($targetUserId, $hrUserId, $keterangan = null, $jabatan = null, $companyId = null)
