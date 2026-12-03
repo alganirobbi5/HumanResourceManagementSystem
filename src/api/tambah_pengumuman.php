@@ -420,7 +420,7 @@ try {
 
     try {
         require_once __DIR__ . '/../service/NotificationService.php';
-        $service = new NotificationService($pdo);
+        $service = new NotificationService();
         if ($targetType === 'all') {
             $service->notifyEmployeesByCompany(
                 (int)$companyId,
@@ -485,7 +485,7 @@ try {
                 (int)$companyId
             );
         }
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         error_log('[notif] notifikasi pengumuman gagal: ' . $e->getMessage());
     }
 
