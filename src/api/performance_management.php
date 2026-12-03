@@ -16,6 +16,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../common/Attachments.php';
 
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
@@ -30,6 +31,20 @@ function perfStatuses()
 {
     return array('submitted', 'on_reviewed', 'feedback', 'need_revise', 'revised',
                  'need_action', 'approved', 'rejected', 'completed', 'not_completed');
+}
+
+function perfEnsureColumn(PDO $pdo, $column, $definition)
+{
+    try {
+        $stmt = $pdo->prepare('SHOW COLUMNS FROM performance_submissions LIKE ?');
+        $stmt->execute(array($column));
+        if ($stmt->fetch() !== false) {
+            return;
+        }
+        $pdo->exec('ALTER TABLE performance_submissions ADD COLUMN `' . $column . '` ' . $definition);
+    } catch (PDOException $e) {
+        error_log('performance_management.php column ' . $column . ': ' . $e->getMessage());
+    }
 }
 
 function perfEnsureSchema(PDO $pdo)
@@ -62,6 +77,23 @@ function perfEnsureSchema(PDO $pdo)
             KEY idx_performance_comments_submission (submission_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     } catch (PDOException $e) {
+        error_log('performance_management.php schema: ' . $e->getMessage());
+    }
+    foreach (array(
+        'company_id' => 'INT NOT NULL DEFAULT 0',
+        'employee_id' => 'INT NOT NULL DEFAULT 0',
+        'atasan_tujuan_id' => 'INT NOT NULL DEFAULT 0',
+        'periode' => 'VARCHAR(50) NOT NULL DEFAULT ""',
+        'judul' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'deskripsi' => 'TEXT NULL',
+        'status' => 'VARCHAR(30) NOT NULL DEFAULT "submitted"',
+        'reviewer_notes' => 'TEXT NULL',
+        'file_path' => 'VARCHAR(500) NULL',
+        'file_name' => 'VARCHAR(255) NULL',
+        'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
+        'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
+    ) as $column => $definition) {
+        perfEnsureColumn($pdo, $column, $definition);
     }
 }
 
@@ -138,8 +170,11 @@ function perfComments(PDO $pdo, array $ids)
     return $map;
 }
 
-function perfPrepareRow(array $row, $userId, array $comments)
+function perfPrepareRow($row, $userId, array $comments, PDO $pdo = null)
 {
+    if (!is_array($row)) {
+        $row = array();
+    }
     return array(
         'id' => (int)$row['id'],
         'employee_id' => (int)$row['employee_id'],
@@ -156,7 +191,10 @@ function perfPrepareRow(array $row, $userId, array $comments)
         'file_url' => perfFileUrl(isset($row['file_path']) ? $row['file_path'] : ''),
         'file_name' => isset($row['file_name']) && $row['file_name'] !== null ? (string)$row['file_name'] : null,
         'created_at' => isset($row['created_at']) ? $row['created_at'] : null,
-        'updated_at' => isset($row['updated_at']) ? $row['updated_at'] : null
+        'updated_at' => isset($row['updated_at']) ? $row['updated_at'] : null,
+        'attachments' => $pdo !== null
+            ? HrisAttachments::fetch($pdo, 'performance', (int)(isset($row['id']) ? $row['id'] : 0), '../../')
+            : array()
     );
 }
 
@@ -315,12 +353,40 @@ function perfResolveFile(array $body)
             continue;
         }
         $name = $bodyName;
+        if ($name !== '') {
+            $parts = explode(',', $name);
+            $name = trim($parts[0]);
+        }
         if ($name === '') {
             $name = 'performance.' . perfExtensionForMime($mime);
         }
         return perfStoreFileBytes($name, $bytes);
     }
     return null;
+}
+
+function perfResolveFiles(array $body)
+{
+    $files = array();
+    try {
+        $uploads = HrisAttachments::collect();
+    } catch (InvalidArgumentException $e) {
+        throw $e;
+    }
+    foreach ($uploads as $upload) {
+        $bytes = @file_get_contents($upload['tmp']);
+        if ($bytes === false) {
+            continue;
+        }
+        $files[] = perfStoreFileBytes($upload['name'], $bytes);
+    }
+    if (!$files) {
+        $single = perfResolveFile($body);
+        if ($single !== null) {
+            $files[] = $single;
+        }
+    }
+    return $files;
 }
 
 perfEnsureSchema($pdo);
@@ -366,7 +432,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $data = array();
         foreach ($rows as $row) {
             $id = (int)$row['id'];
-            $data[] = perfPrepareRow($row, $userId, isset($commentsById[$id]) ? $commentsById[$id] : array());
+            $data[] = perfPrepareRow($row, $userId, isset($commentsById[$id]) ? $commentsById[$id] : array(), $pdo);
         }
         Json::ok('OK', array('data' => $data));
     } catch (PDOException $e) {
@@ -397,7 +463,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($periode === '' || $judul === '') {
                 throw new InvalidArgumentException('Judul dan periode wajib diisi', 422);
             }
-            $file = perfResolveFile($body);
+            $files = perfResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
 
             $stmt = $pdo->prepare(
                 'INSERT INTO performance_submissions
@@ -416,11 +483,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $file ? $file['name'] : null
             ));
             $id = (int)$pdo->lastInsertId();
+            HrisAttachments::save($pdo, 'performance', $id, $files);
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
             Json::out(array(
                 'success' => true,
                 'message' => 'Pengajuan performance berhasil dibuat',
-                'data' => perfPrepareRow($row, $userId, array())
+                'data' => perfPrepareRow($row, $userId, array(), $pdo)
             ), 201);
         }
 
@@ -437,10 +505,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 && (int)$row['atasan_tujuan_id'] !== $userId) {
                 Json::error('Anda tidak memiliki izin untuk mengirim revisi', 403);
             }
-            $file = perfResolveFile($body);
+            $files = perfResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
             $stmt = $pdo->prepare(
                 'UPDATE performance_submissions
-                 SET status = "revised", file_path = COALESCE(?, file_path),
+                  SET status = "revised", file_path = COALESCE(?, file_path),
                      file_name = COALESCE(?, file_name), updated_at = NOW()
                  WHERE id = ? AND company_id = ?'
             );
@@ -450,8 +519,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id,
                 $companyKeyValue
             ));
+            if ($files) {
+                HrisAttachments::replace($pdo, 'performance', $id, $files);
+            }
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
-            Json::ok('Revisi berhasil dikirim', array('data' => perfPrepareRow($row, $userId, array())));
+            Json::ok('Revisi berhasil dikirim', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
         }
 
         if ($action === 'review') {
@@ -475,7 +547,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $stmt->execute(array($status, $notes !== '' ? $notes : null, $id, $companyKeyValue));
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
-            Json::ok('Status performance berhasil diperbarui', array('data' => perfPrepareRow($row, $userId, array())));
+            Json::ok('Status performance berhasil diperbarui', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
         }
 
         if ($action === 'comment') {
