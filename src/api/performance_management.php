@@ -281,26 +281,31 @@ function perfStoreFileBytes($original, $bytes)
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('File tidak valid', 422);
     }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('File terlalu besar (maksimal 10 MB)', 422);
+    if (strlen($bytes) > 25 * 1024 * 1024) {
+        throw new InvalidArgumentException('File terlalu besar (maksimal 25 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if (!in_array($ext, array('pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'), true)) {
-        throw new InvalidArgumentException('Jenis file tidak didukung', 422);
-    }
+    $ext = preg_replace('/[^a-z0-9]/', '', $ext);
     $dir = __DIR__ . '/../../uploads/performance';
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true)) {
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
         throw new RuntimeException('Folder lampiran tidak tersedia', 500);
     }
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'performance.' . $ext;
+        $safeName = $ext !== '' ? ('performance.' . $ext) : 'performance_file';
     }
     $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
     if (@file_put_contents($dir . DIRECTORY_SEPARATOR . $storedName, $bytes) === false) {
         throw new RuntimeException('Gagal menyimpan lampiran', 500);
     }
-    return array('name' => $original, 'path' => 'uploads/performance/' . $storedName);
+    $mime = function_exists('mime_content_type')
+        ? (string)@mime_content_type($dir . DIRECTORY_SEPARATOR . $storedName)
+        : '';
+    return array(
+        'name' => $original,
+        'path' => 'uploads/performance/' . $storedName,
+        'mime' => $mime !== '' ? $mime : 'application/octet-stream',
+    );
 }
 
 function perfResolveFile(array $body)
@@ -446,12 +451,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         if ($action === 'create') {
-            $targetEmployeeId = $isHr && isset($body['employee_id']) ? (int)$body['employee_id'] : (int)$employeeId;
+            $targetEmployeeId = $isHr && isset($body['employee_id']) && (int)$body['employee_id'] > 0
+                ? (int)$body['employee_id']
+                : (int)$employeeId;
             if ($targetEmployeeId <= 0) {
-                throw new InvalidArgumentException('Identitas karyawan tidak tersedia', 422);
+                // Fallback: resolve employee from current user
+                $uid = (int)$userId;
+                if ($uid > 0) {
+                    $st = $pdo->prepare('SELECT e.id FROM employees e JOIN users u ON u.employee_id = e.id WHERE u.id = ? LIMIT 1');
+                    $st->execute(array($uid));
+                    $r = $st->fetch(PDO::FETCH_ASSOC);
+                    if ($r) {
+                        $targetEmployeeId = (int)$r['id'];
+                    } else {
+                        $st2 = $pdo->prepare('SELECT id FROM employees WHERE user_id = ? LIMIT 1');
+                        $st2->execute(array($uid));
+                        $r2 = $st2->fetch(PDO::FETCH_ASSOC);
+                        if ($r2) {
+                            $targetEmployeeId = (int)$r2['id'];
+                        }
+                    }
+                }
+            }
+            if ($targetEmployeeId <= 0) {
+                throw new InvalidArgumentException('Identitas karyawan tidak tersedia. Pastikan akun terhubung ke data karyawan.', 422);
             }
             if (!perfEmployeeInCompany($pdo, $targetEmployeeId, $companyKeyValue)) {
-                throw new InvalidArgumentException('employee_id tidak ditemukan pada perusahaan ini', 422);
+                // Coba tanpa filter company jika companyKeyValue 0 / tidak match
+                $stChk = $pdo->prepare('SELECT id, company_id FROM employees WHERE id = ? LIMIT 1');
+                $stChk->execute(array($targetEmployeeId));
+                $empRow = $stChk->fetch(PDO::FETCH_ASSOC);
+                if (!$empRow) {
+                    throw new InvalidArgumentException('employee_id tidak ditemukan', 422);
+                }
+                if ($companyKeyValue > 0 && (int)$empRow['company_id'] !== $companyKeyValue) {
+                    throw new InvalidArgumentException('employee_id tidak ditemukan pada perusahaan ini', 422);
+                }
             }
             $atasanId = isset($body['atasan_tujuan_id']) ? (int)$body['atasan_tujuan_id'] : 0;
             if ($atasanId <= 0 || !perfUserInCompany($pdo, $atasanId, $companyKeyValue)) {
@@ -586,6 +621,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (RuntimeException $e) {
         Json::error($e->getMessage(), 500);
     } catch (PDOException $e) {
+        error_log('performance_management.php PDO: ' . $e->getMessage());
         Json::error('Gagal memproses pengajuan performance', 500);
     }
 }
