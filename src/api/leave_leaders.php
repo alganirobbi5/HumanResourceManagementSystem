@@ -28,12 +28,15 @@ if ($method === 'GET') {
     Json::ok('OK', $data);
 }
 
-if ($method === 'POST' || $method === 'DELETE') {
+if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
     $hr = Auth::requireApiHr();
     $body = Json::readRequest();
-    $action = isset($body['action']) ? strtolower((string)$body['action']) : '';
+    $action = isset($body['action']) ? strtolower(trim((string)$body['action'])) : '';
     if ($method === 'DELETE') {
         $action = 'delete';
+    }
+    if ($method === 'PUT' && $action === '') {
+        $action = 'update_slt';
     }
 
     try {
@@ -49,6 +52,15 @@ if ($method === 'POST' || $method === 'DELETE') {
             Json::ok('Leader berhasil dihapus');
         }
 
+        if ($action === 'update_slt' || $action === 'edit_slt') {
+            $leaderId = isset($body['id']) ? (int)$body['id'] : (isset($body['leader_id']) ? (int)$body['leader_id'] : 0);
+            if ($leaderId <= 0) {
+                Json::error('id SLT wajib diisi', 422);
+            }
+            $updated = $service->updateLeader($leaderId, $body, $companyId);
+            Json::ok('Data SLT berhasil diperbarui', array('data' => $updated));
+        }
+
         $targetUserId = isset($body['user_id']) ? (int)$body['user_id'] : 0;
         if ($targetUserId <= 0) {
             Json::error('user_id wajib diisi', 400);
@@ -56,7 +68,8 @@ if ($method === 'POST' || $method === 'DELETE') {
         $keterangan = isset($body['keterangan']) ? trim((string)$body['keterangan']) : null;
         $jabatan = isset($body['jabatan']) ? trim((string)$body['jabatan']) : '';
         if ($jabatan === '') {
-            Json::error('jabatan wajib diisi', 422);
+            // default dari employees.jabatan akan di-resolve di service
+            $jabatan = isset($body['position']) ? trim((string)$body['position']) : '';
         }
         Json::ok('Leader berhasil ditambahkan', array(
             'data' => $service->addLeader($targetUserId, (int)$hr['id'], $keterangan, $jabatan, $companyId)

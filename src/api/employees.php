@@ -82,6 +82,8 @@ function employeesMapRow($row)
         $role = 'employee';
     }
     list($effectivePosition, $effectiveDesignation, $effectiveJabatan) = employeesEffectivePosition($row, $isLeader, $role);
+    $rowJabatan = trim((string)(isset($row['jabatan']) ? $row['jabatan'] : ''));
+    $finalJabatan = $rowJabatan !== '' ? $rowJabatan : $effectiveJabatan;
     $mapped = array(
         'user_id' => $row['user_id'] !== null ? (int)$row['user_id'] : null,
         'employee_id' => (int)$row['employee_id'],
@@ -104,16 +106,18 @@ function employeesMapRow($row)
         'designation_id' => (int)$row['designation_id'],
         'designation_name' => $effectiveDesignation,
         'designation_title' => $effectiveDesignation,
-        'position_name' => $effectivePosition,
-        'jabatan' => $effectiveJabatan,
-        'effective_position' => $effectiveJabatan,
+        'position_name' => $finalJabatan,
+        'jabatan' => $finalJabatan,
+        'position' => $finalJabatan,
+        'effective_position' => $finalJabatan,
         'is_active' => (int)$row['is_active']
     );
     $extra = employeesExtraMap($row);
-    $extra['position_name'] = $effectivePosition;
+    $extra['position_name'] = $finalJabatan;
     $extra['designation_title'] = $effectiveDesignation;
-    $extra['jabatan'] = $effectiveJabatan;
-    $extra['effective_position'] = $effectiveJabatan;
+    $extra['jabatan'] = $finalJabatan;
+    $extra['position'] = $finalJabatan;
+    $extra['effective_position'] = $finalJabatan;
     return array_merge($mapped, $extra);
 }
 
@@ -122,18 +126,18 @@ function employeesFetchRow($db, $employeeId, $companyId)
     $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
                    COALESCE(NULLIF(u.username, ""), e.user_name) AS username,
                    TRIM(CONCAT(e.first_name, " ", e.last_name)) AS full_name,
-                   e.email AS email, e.mobile_no AS phone,
-                   c.company_name, c.company_code,
-                   CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
-                    e.department_id, d.name AS department_name,
-                    e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
-                    COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, dv.name AS division_name,
-                    e.position_name, e.nik AS nik_number, e.user_name AS employee_nik,
-                    e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
-                    e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
-                    e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
-                    COALESCE(u.is_active, e.status) AS is_active,
-                    e.first_name, e.last_name
+               e.email AS email, e.mobile_no AS phone,
+               c.company_name, c.company_code,
+               CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
+                e.department_id, d.name AS department_name,
+                e.designation_id, dg.title AS designation_name, dg.title AS designation_title,
+                COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) AS division_id, dv.name AS division_name,
+                e.position_name, COALESCE(NULLIF(ll.jabatan, ""), NULLIF(e.jabatan, ""), NULLIF(e.position, ""), "") AS jabatan, e.nik AS nik_number, e.user_name AS employee_nik,
+                e.birth_place, e.birth_date, e.address, e.employment_status, e.join_date,
+                e.ktp_number, e.npwp_number, e.bpjs_kesehatan, e.bpjs_ketenagakerjaan,
+                e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
+                COALESCE(u.is_active, e.status) AS is_active,
+                e.first_name, e.last_name
              FROM employees e
              LEFT JOIN users u ON u.employee_id = e.id
              LEFT JOIN departments d ON d.id = e.department_id

@@ -27,6 +27,7 @@ try {
                    TRIM(CONCAT_WS(" ", e.first_name, e.last_name)) AS full_name,
                    e.first_name, e.last_name, e.user_name, e.nik,
                    e.position_name, dg.title AS designation_title,
+                   COALESCE(NULLIF(ll.jabatan, ""), NULLIF(e.jabatan, ""), NULLIF(e.position, ""), "") AS jabatan,
                    e.mobile_no AS phone, e.email,
                    dv.name AS division_name, d.name AS department_name,
                    CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
@@ -98,6 +99,8 @@ try {
         if ($name === '') {
             $name = (string)$row['user_name'];
         }
+        $jabatan = trim((string)(isset($row['jabatan']) ? $row['jabatan'] : ''));
+        if ($jabatan === '') $jabatan = $effective['jabatan'];
         $data[] = array(
             'user_id' => $row['user_id'] !== null ? (int)$row['user_id'] : null,
             'employee_id' => (int)$row['employee_id'],
@@ -105,10 +108,11 @@ try {
             'full_name' => $name,
             'nama' => $name,
             'nik' => (string)(!empty($row['nik']) ? $row['nik'] : $row['user_name']),
-            'position_name' => $effective['position_name'],
+            'position_name' => $jabatan,
             'designation_title' => $effective['designation_title'],
-            'jabatan' => $effective['jabatan'],
-            'effective_position' => $effective['effective_position'],
+            'jabatan' => $jabatan,
+            'position' => $jabatan,
+            'effective_position' => $jabatan,
             'division_name' => (string)$row['division_name'],
             'department_name' => (string)$row['department_name'],
             'phone' => (string)$row['phone'],
