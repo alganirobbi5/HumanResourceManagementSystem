@@ -25,6 +25,13 @@ $isHr = Auth::isHr() || Auth::isSuperAdmin();
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
+function paySlipHasColumn(PDO $pdo, $table, $column)
+{
+    $stmt = $pdo->prepare('SHOW COLUMNS FROM ' . $table . ' LIKE ?');
+    $stmt->execute(array($column));
+    return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+}
+
 function paySlipEnsureSchema(PDO $pdo)
 {
     try {
@@ -44,6 +51,26 @@ function paySlipEnsureSchema(PDO $pdo)
             KEY idx_pay_slips_tahun_bulan (tahun, bulan)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     } catch (PDOException $e) {
+    }
+    $cols = array(
+        'company_id' => 'INT NOT NULL DEFAULT 0',
+        'employee_id' => 'INT NOT NULL DEFAULT 0',
+        'judul' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'bulan' => 'TINYINT NOT NULL DEFAULT 1',
+        'tahun' => 'SMALLINT NOT NULL DEFAULT 2000',
+        'catatan' => 'TEXT NULL',
+        'file_path' => 'VARCHAR(500) NULL',
+        'file_name' => 'VARCHAR(255) NULL',
+        'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
+        'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
+    );
+    foreach ($cols as $col => $def) {
+        try {
+            if (!paySlipHasColumn($pdo, 'pay_slips', $col)) {
+                $pdo->exec('ALTER TABLE pay_slips ADD COLUMN ' . $col . ' ' . $def);
+            }
+        } catch (PDOException $e) {
+        }
     }
 }
 
