@@ -158,8 +158,10 @@ function chatEnsureSchema(PDO $pdo)
             sender_role VARCHAR(30) NULL,
             message TEXT NULL,
             attachment_name VARCHAR(255) NULL,
-            attachment_path VARCHAR(255) NULL,
-            attachment_mime VARCHAR(100) NULL,
+            attachment_path VARCHAR(500) NULL,
+            attachment_mime VARCHAR(120) NULL,
+            attachment_url VARCHAR(500) NULL,
+            attachment_type VARCHAR(120) NULL,
             created_at DATETIME NULL,
             KEY idx_chat_messages_room (room_id),
             KEY idx_chat_messages_company (company_id)
@@ -190,8 +192,10 @@ function chatEnsureSchema(PDO $pdo)
         array('chat_messages','sender_role','VARCHAR(30) NULL'),
         array('chat_messages','message','TEXT NULL'),
         array('chat_messages','attachment_name','VARCHAR(255) NULL'),
-        array('chat_messages','attachment_path','VARCHAR(255) NULL'),
-        array('chat_messages','attachment_mime','VARCHAR(100) NULL'),
+        array('chat_messages','attachment_path','VARCHAR(500) NULL'),
+        array('chat_messages','attachment_mime','VARCHAR(120) NULL'),
+        array('chat_messages','attachment_url','VARCHAR(500) NULL'),
+        array('chat_messages','attachment_type','VARCHAR(120) NULL'),
         array('chat_messages','created_at','DATETIME NULL'),
         array('chat_messages','reply_to_id','INT NULL'),
         array('chat_messages','is_forwarded','TINYINT(1) NOT NULL DEFAULT 0'),
@@ -270,16 +274,23 @@ function chatPublicUrl($path)
 {
     $path = trim(str_replace('\\', '/', (string)$path));
     if ($path === '' || strpos($path, 'data:') === 0) return null;
+    if (preg_match('/^https?:\/\//i', $path)) return $path;
     $path = ltrim($path, '/');
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
-    $base = $host !== '' ? ($scheme . '://' . $host) : '';
     $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
     $prefix = '';
     $pos = strpos($script, '/src/api/');
-    if ($pos !== false) $prefix = substr($script, 0, $pos);
-    if ($base !== '') return $base . $prefix . '/' . $path;
-    return '../../' . $path;
+    if ($pos !== false) {
+        $prefix = substr($script, 0, $pos);
+    } elseif ($host === '') {
+        $prefix = '/HRM';
+    }
+    if ($host === '') {
+        $scheme = 'https';
+        $host = 'hris.deswaintegragroup.id';
+    }
+    return $scheme . '://' . $host . rtrim($prefix, '/') . '/' . $path;
 }
 
 function chatEnsureCompanyGroup(PDO $pdo, $companyId, $currentUserId)
@@ -305,13 +316,15 @@ function chatEnsureCompanyGroup(PDO $pdo, $companyId, $currentUserId)
     }
     $groupId = (int)$group['id'];
     try {
-        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM room_chat_group_members WHERE group_id = ?');
+        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM room_chat_group_members WHERE group_id = ? AND status = "active"');
         $countStmt->execute(array($groupId));
         $memberCount = (int)$countStmt->fetchColumn();
         if ($memberCount === 0) {
             $usersStmt = $pdo->prepare(chatCompanyUsersQuery() . ' ORDER BY u.id ASC');
             $usersStmt->execute(array($companyId));
-            $ins = $pdo->prepare('INSERT IGNORE INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "active", NOW(), NULL)');
+            $ins = $pdo->prepare('INSERT INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at)
+                                  VALUES (?, ?, "active", NOW(), NULL)
+                                  ON DUPLICATE KEY UPDATE status = "active", joined_at = NOW(), left_at = NULL');
             foreach ($usersStmt->fetchAll(PDO::FETCH_ASSOC) as $u) {
                 $ins->execute(array($groupId, (int)$u['id']));
             }
@@ -357,8 +370,8 @@ function chatUserLeftAtForRoom(PDO $pdo, array $room, $userId)
 function chatGroupMembersPayload(PDO $pdo, $groupId)
 {
     $stmt = $pdo->prepare(
-        'SELECT m.user_id, m.status, u.role,
-                COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS name,
+        'SELECT m.user_id, m.status, u.role, u.employee_id AS employee_id,
+                 COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS name,
                 COALESCE(NULLIF(e.position_name, ""), NULLIF(dg.title, ""), u.role) AS jabatan,
                 e.photo AS avatar_path
          FROM room_chat_group_members m
@@ -375,6 +388,7 @@ function chatGroupMembersPayload(PDO $pdo, $groupId)
     foreach ($rows as $r) {
         $item = array(
             'user_id' => (int)$r['user_id'],
+            'employee_id' => isset($r['employee_id']) ? (int)$r['employee_id'] : 0,
             'name' => (string)$r['name'],
             'jabatan' => isset($r['jabatan']) ? (string)$r['jabatan'] : '',
             'avatar_url' => !empty($r['avatar_path']) ? chatPublicUrl($r['avatar_path']) : null,
@@ -418,6 +432,7 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId)
     foreach ($membersData['active'] as $m) {
         $activeMembers[] = array(
             'user_id' => (int)$m['user_id'],
+            'employee_id' => isset($m['employee_id']) ? (int)$m['employee_id'] : 0,
             'name' => $m['name'],
             'jabatan' => $m['jabatan'],
             'avatar_url' => $m['avatar_url'],
@@ -465,11 +480,25 @@ function chatSaveImageUpload($field, $dirRelative = 'uploads/chat')
         throw new InvalidArgumentException('Ukuran avatar terlalu besar (maks 5MB)', 422);
     }
     $dir = __DIR__ . '/../../' . $dirRelative;
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) throw new RuntimeException('Folder upload tidak tersedia', 500);
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+        throw new RuntimeException('Folder upload tidak tersedia', 500);
+    }
+    @chmod($dir, 0775);
     $name = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
     $dest = $dir . DIRECTORY_SEPARATOR . $name;
     if (@file_put_contents($dest, $bytes) === false) throw new RuntimeException('Gagal menyimpan avatar', 500);
     return $dirRelative . '/' . $name;
+}
+
+function chatResolveAvatarUpload()
+{
+    foreach (array('avatar', 'file', 'photo') as $field) {
+        $saved = chatSaveImageUpload($field);
+        if ($saved !== null && $saved !== '') {
+            return $saved;
+        }
+    }
+    return null;
 }
 
 function chatExtractUrls($text)
@@ -680,6 +709,10 @@ function chatShapeMessage(PDO $pdo, array $room, array $message, $userId, $tz, a
         'file_url' => $attUrl,
         'file_name' => isset($message['attachment_name']) ? $message['attachment_name'] : null,
         'file_type' => $fileType,
+        'attachment_url' => $attUrl,
+        'attachment_name' => isset($message['attachment_name']) ? $message['attachment_name'] : null,
+        'attachment_type' => isset($message['attachment_type']) && (string)$message['attachment_type'] !== ''
+            ? (string)$message['attachment_type'] : (isset($message['attachment_mime']) ? (string)$message['attachment_mime'] : null),
         'is_mine' => chatMessageIsMine($message, $userId, $viewer),
         'created_at' => isset($message['created_at']) ? $message['created_at'] : null,
         'created_at_iso' => $createdIso,
@@ -734,6 +767,47 @@ function chatFindRoom(PDO $pdo, $companyKey, $roomId)
     return $stmt->fetch(PDO::FETCH_ASSOC);
 }
 
+function chatResolveExportRoom(PDO $pdo, $companyKey, $userId)
+{
+    $roomType = isset($_GET['room_type']) ? strtolower(trim((string)$_GET['room_type'])) : 'group';
+    if ($roomType === 'direct' || $roomType === 'personal' || $roomType === 'private') {
+        $targetId = 0;
+        foreach (array('target_user_id', 'peer_user_id', 'user_id', 'receiver_id') as $key) {
+            if (isset($_GET[$key]) && (int)$_GET[$key] > 0) {
+                $targetId = (int)$_GET[$key];
+                break;
+            }
+        }
+        if ($targetId <= 0 || $targetId === $userId) {
+            Json::error('target_user_id tidak valid', 422);
+        }
+        $targetStmt = $pdo->prepare(
+            'SELECT u.id, COALESCE(u.company_id, e.company_id, 0) AS company_id
+             FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+             WHERE u.id = ? AND u.is_active = 1 AND (e.status IS NULL OR e.status = 1) LIMIT 1'
+        );
+        $targetStmt->execute(array($targetId));
+        $target = $targetStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$target || (int)$target['company_id'] !== (int)$companyKey) {
+            Json::error('Pengguna tujuan tidak ditemukan dalam perusahaan yang sama', 404);
+        }
+        $one = min((int)$userId, $targetId);
+        $two = max((int)$userId, $targetId);
+        $find = $pdo->prepare(
+            'SELECT * FROM chat_rooms
+             WHERE company_id = ? AND room_type = "direct" AND user_one_id = ? AND user_two_id = ?
+             ORDER BY id DESC LIMIT 1'
+        );
+        $find->execute(array((int)$companyKey, $one, $two));
+        $room = $find->fetch(PDO::FETCH_ASSOC);
+        if (!$room) {
+            Json::error('Obrolan personal tidak ditemukan', 404);
+        }
+        return $room;
+    }
+    return chatFindRoom($pdo, $companyKey, chatEnsureGeneral($pdo, $companyKey));
+}
+
 function chatEnsureGeneral(PDO $pdo, $companyKey)
 {
     $stmt = $pdo->prepare(
@@ -753,11 +827,7 @@ function chatEnsureGeneral(PDO $pdo, $companyKey)
 
 function chatAttachmentUrl($path)
 {
-    $path = (string)$path;
-    if ($path === '' || strpos($path, 'data:') === 0) {
-        return null;
-    }
-    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+    return chatPublicUrl($path);
 }
 
 function chatMimeMap()
@@ -797,17 +867,23 @@ function chatStoreAttachmentBytes($original, $bytes, $mimeHint = '')
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('Lampiran tidak valid', 422);
     }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 10 MB)', 422);
+    if (strlen($bytes) > 50 * 1024 * 1024) {
+        throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 50 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if (!in_array($ext, array_keys(chatMimeMap()), true)) {
-        throw new InvalidArgumentException('Jenis lampiran tidak didukung', 422);
+    if ($ext === '') {
+        $hint = strtolower(trim((string)$mimeHint));
+        if (strpos($hint, '/') !== false) {
+            $inferred = chatExtensionForMime($hint);
+            if ($inferred !== '') $ext = $inferred;
+        }
+        if ($ext === '') $ext = 'bin';
     }
     $dir = __DIR__ . '/../../uploads/chat';
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
         throw new RuntimeException('Folder lampiran chat tidak tersedia', 500);
     }
+    @chmod($dir, 0775);
     $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
     if ($safeName === '' || $safeName === '.' || $safeName === '..') {
         $safeName = 'attachment.' . $ext;
@@ -892,7 +968,7 @@ function chatNormalizeUpload(array $file)
 
 function chatResolveAttachment(array $body)
 {
-    $fieldNames = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'attachments');
+    $fieldNames = array('file', 'attachment', 'media', 'photo', 'document', 'lampiran', 'dokumen', 'image', 'attachments');
     foreach ($fieldNames as $key) {
         if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
             continue;
@@ -954,7 +1030,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $companyGroup = chatEnsureCompanyGroup($pdo, $companyKey, $userId);
 
         if ($actionGet === 'group_info') {
-            Json::ok('OK', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId)));
+            $groupInfo = chatGroupInfoPayload($pdo, $companyKey, $userId);
+            Json::ok('OK', array_merge($groupInfo, array('data' => $groupInfo)));
         }
 
         if ($actionGet === 'group_media') {
@@ -1012,7 +1089,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         }
 
         if ($actionGet === 'export_chat') {
-            $room = chatFindRoom($pdo, $companyKey, chatEnsureGeneral($pdo, $companyKey));
+            $room = chatResolveExportRoom($pdo, $companyKey, $userId);
             if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) Json::error('Room chat tidak ditemukan', 404);
             $leftAt = chatUserLeftAtForRoom($pdo, $room, $userId);
             $sql = 'SELECT m.*, COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), m.sender_name, u.username, "User") AS sender_display
@@ -1022,24 +1099,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     WHERE m.room_id = ?';
             $params = array((int)$room['id']);
             if ($leftAt !== null) { $sql .= ' AND m.created_at <= ?'; $params[] = $leftAt; }
-            $sql .= ' ORDER BY m.id ASC';
+            $sql .= ' ORDER BY m.created_at ASC, m.id ASC';
             $stmt = $pdo->prepare($sql);
             $stmt->execute($params);
             $lines = array();
-            $groupName = isset($companyGroup['name']) ? (string)$companyGroup['name'] : 'Ruang Obrolan Karyawan';
-            $lines[] = 'Ekspor Chat - ' . $groupName;
-            $lines[] = 'Perusahaan ID: ' . $companyKey;
-            $lines[] = '';
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $m) {
                 $dt = isset($m['created_at']) ? (string)$m['created_at'] : '';
                 $label = $dt;
                 try {
                     $source = $storedTimezone !== '' ? $storedTimezone : 'UTC';
-                    $d = new DateTimeImmutable($dt, new DateTimeZone($source));
-                    $d = $d->setTimezone(new DateTimeZone($accountTimezone));
-                    $label = $d->format('d/m/Y H:i');
-                } catch (Exception $e) {}
-                $senderDisplay = (string)(isset($m['sender_display']) ? $m['sender_display'] : '');
+                    if ($dt !== '') {
+                        $d = new DateTimeImmutable($dt, new DateTimeZone($source));
+                        $d = $d->setTimezone(new DateTimeZone($accountTimezone));
+                        $label = $d->format('d/m/Y H:i');
+                    }
+                } catch (Exception $e) {
+                }
+                $senderDisplay = trim((string)(isset($m['sender_display']) ? $m['sender_display'] : ''));
+                if ($senderDisplay === '') $senderDisplay = 'User';
                 $msgText = trim((string)(isset($m['message']) ? $m['message'] : ''));
                 $line = '[' . $label . '] ' . $senderDisplay . ': ' . $msgText;
                 $attName = isset($m['attachment_name']) ? trim((string)$m['attachment_name']) : '';
@@ -1047,8 +1124,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 $lines[] = $line;
             }
             $content = implode("\n", $lines);
-            $filename = 'chat-export-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $groupName) . '-' . date('Ymd-His') . '.txt';
-            Json::ok('OK', array('data' => array('content' => $content, 'filename' => $filename)));
+            $roomLabel = isset($room['room_type']) && (string)$room['room_type'] === 'direct' ? 'direct' : 'group';
+            $filename = 'export_chat_' . $roomLabel . '_' . date('Ymd_His') . '.txt';
+            Json::out(array(
+                'status' => true,
+                'success' => true,
+                'filename' => $filename,
+                'content' => $content,
+                'data' => array('filename' => $filename, 'content' => $content),
+            ));
         }
 
         if ($actionGet === 'message_info') {
@@ -1249,7 +1333,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     }
 }
 
-$body = Json::readRequest();
+$jsonBody = Json::readBody();
+$body = array_merge(
+    is_array($jsonBody) ? $jsonBody : array(),
+    isset($_POST) && is_array($_POST) ? $_POST : array()
+);
 $action = isset($body['action']) ? strtolower(trim((string)$body['action'])) : '';
 
 try {
@@ -1443,14 +1531,16 @@ try {
         $now = chatNow($accountTimezone, $storedTimezone);
         $senderEmployeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
         if ($senderEmployeeId <= 0) $senderEmployeeId = null;
-        $pdo->beginTransaction();
-        $stmt = $pdo->prepare(
-            'INSERT INTO chat_messages
-             (room_id, company_id, sender_user_id, sender_id, employee_id, sender_name, sender_role, message,
-              attachment_name, attachment_path, attachment_mime, created_at, reply_to_id, is_forwarded)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)'
+        $attachmentUrl = $attachment ? chatAttachmentUrl($attachment['path']) : null;
+        $attachmentName = $attachment ? $attachment['name'] : null;
+        $attachmentMime = $attachment ? $attachment['mime'] : null;
+        $attachmentType = $attachment ? $attachment['mime'] : null;
+        $columns = array(
+            'room_id', 'company_id', 'sender_user_id', 'sender_id', 'employee_id',
+            'sender_name', 'sender_role', 'message', 'attachment_name',
+            'attachment_path', 'attachment_mime', 'created_at', 'reply_to_id', 'is_forwarded'
         );
-        $stmt->execute(array(
+        $values = array(
             $roomId,
             $companyKey,
             $userId,
@@ -1459,12 +1549,27 @@ try {
             $senderName,
             $role,
             $message !== '' ? mb_substr($message, 0, 5000) : null,
-            $attachment ? $attachment['name'] : null,
+            $attachmentName,
             $attachment ? $attachment['path'] : null,
-            $attachment ? $attachment['mime'] : null,
+            $attachmentMime,
             $now,
-            $replyToId
-        ));
+            $replyToId,
+            0
+        );
+        if (chatTableHasColumn($pdo, 'chat_messages', 'attachment_url')) {
+            $columns[] = 'attachment_url';
+            $values[] = $attachmentUrl;
+        }
+        if (chatTableHasColumn($pdo, 'chat_messages', 'attachment_type')) {
+            $columns[] = 'attachment_type';
+            $values[] = $attachmentType;
+        }
+        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare(
+            'INSERT INTO chat_messages (' . implode(', ', $columns) . ') VALUES (' . $placeholders . ')'
+        );
+        $stmt->execute($values);
         $messageId = (int)$pdo->lastInsertId();
         $pdo->prepare('UPDATE chat_rooms SET updated_at = ? WHERE id = ? AND company_id = ?')
             ->execute(array($now, $roomId, $companyKey));
@@ -1472,14 +1577,19 @@ try {
         Json::ok('Pesan terkirim', array('data' => array(
             'id' => $messageId,
             'room_id' => $roomId,
+            'room_type' => isset($room['room_type']) ? (string)$room['room_type'] : '',
             'sender_user_id' => $userId,
             'sender_name' => $senderName,
             'sender_role' => $role,
             'message' => $message,
-            'attachment_name' => $attachment ? $attachment['name'] : null,
+            'attachment_name' => $attachmentName,
             'attachment_path' => $attachment ? $attachment['path'] : null,
-            'attachment_url' => $attachment ? chatAttachmentUrl($attachment['path']) : null,
-            'attachment_mime' => $attachment ? $attachment['mime'] : null,
+            'attachment_url' => $attachmentUrl,
+            'attachment_type' => $attachmentType,
+            'attachment_mime' => $attachmentMime,
+            'file_url' => $attachmentUrl,
+            'file_name' => $attachmentName,
+            'file_type' => $attachmentType,
             'reply_to_id' => $replyToId,
             'is_forwarded' => 0,
             'created_at' => $now,
@@ -1598,7 +1708,7 @@ try {
             $params[] = $desc === null ? null : trim((string)$desc);
         }
         $nameSent = array_key_exists('name', $body) || isset($_POST['name']);
-        $avatarPath = chatSaveImageUpload('avatar');
+        $avatarPath = chatResolveAvatarUpload();
         if ($nameSent || $avatarPath !== null) {
             if (!$isCreator) Json::error('Hanya pembuat grup yang dapat mengubah nama atau foto grup', 403);
             if ($nameSent) {
@@ -1609,7 +1719,7 @@ try {
             }
             if ($avatarPath !== null) {
                 $updates[] = 'avatar_url = ?';
-                $params[] = $avatarPath;
+                $params[] = chatPublicUrl($avatarPath);
             }
         }
         if ($updates) {
