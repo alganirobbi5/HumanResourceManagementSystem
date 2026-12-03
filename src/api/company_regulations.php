@@ -14,6 +14,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
+require_once __DIR__ . '/../common/Attachments.php';
 
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
@@ -326,7 +327,32 @@ function regFetchRow(PDO $pdo, $id, $companyKeyValue)
     $row['company_id'] = (int)$row['company_id'];
     $row['division_id'] = $row['division_id'] !== null ? (int)$row['division_id'] : null;
     $row['file_url'] = regFileUrl(isset($row['file_path']) ? $row['file_path'] : '');
+    $row['attachments'] = HrisAttachments::fetch($pdo, 'regulation', (int)$row['id'], '../../');
     return $row;
+}
+
+function regResolveFiles(array $body)
+{
+    $files = array();
+    try {
+        $uploads = HrisAttachments::collect();
+    } catch (InvalidArgumentException $e) {
+        throw $e;
+    }
+    foreach ($uploads as $upload) {
+        $bytes = @file_get_contents($upload['tmp']);
+        if ($bytes === false) {
+            continue;
+        }
+        $files[] = regStoreFileBytes($upload['name'], $bytes, $upload['type']);
+    }
+    if (!$files) {
+        $single = regResolveFile($body);
+        if ($single !== null) {
+            $files[] = $single;
+        }
+    }
+    return $files;
 }
 
 function regResolveDivision(PDO $pdo, $companyKeyValue, $value)
@@ -375,7 +401,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $params[] = $divisionName;
     }
 
-    $category = isset($_GET['category']) ? trim((string)$_GET['category']) : '';
+    $category = isset($_GET['category']) ? trim((string)$_GET['category'])
+        : (isset($_GET['kategori']) ? trim((string)$_GET['kategori']) : '');
     if ($category !== '' && in_array($category, regCategories(), true)) {
         $sql .= ' AND cr.category = ?';
         $params[] = $category;
@@ -399,6 +426,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             $row['company_id'] = (int)$row['company_id'];
             $row['division_id'] = $row['division_id'] !== null ? (int)$row['division_id'] : null;
             $row['file_url'] = regFileUrl(isset($row['file_path']) ? $row['file_path'] : '');
+            $row['attachments'] = HrisAttachments::fetch($pdo, 'regulation', (int)$row['id'], '../../');
         }
         unset($row);
         Json::ok('OK', array('data' => $rows, 'regulations' => $rows));
@@ -429,7 +457,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $documentNumber = isset($body['document_number']) ? trim((string)$body['document_number']) : '';
             $description = isset($body['description']) ? trim((string)$body['description']) : '';
-            $file = regResolveFile($body);
+            $files = regResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
 
             $stmt = $pdo->prepare(
                 'INSERT INTO company_regulations
@@ -450,6 +479,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $actorName
             ));
             $id = (int)$pdo->lastInsertId();
+            HrisAttachments::save($pdo, 'regulation', $id, $files);
             $row = regFetchRow($pdo, $id, $companyKeyValue);
             Json::out(array(
                 'success' => true,
@@ -515,7 +545,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            $file = regResolveFile($body);
+            $files = regResolveFiles($body);
+            $file = !empty($files) ? $files[0] : null;
             if ($file !== null) {
                 $sets[] = 'file_name = ?';
                 $sets[] = 'file_path = ?';
@@ -534,6 +565,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $values[] = $companyKeyValue;
             $sql = 'UPDATE company_regulations SET ' . implode(', ', $sets) . ' WHERE id = ? AND company_id = ?';
             $pdo->prepare($sql)->execute($values);
+            if ($files) {
+                HrisAttachments::replace($pdo, 'regulation', $id, $files);
+            }
             Json::ok('Regulasi berhasil diperbarui', array(
                 'data' => regFetchRow($pdo, $id, $companyKeyValue)
             ));
@@ -551,6 +585,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $pdo->prepare('DELETE FROM company_regulations WHERE id = ? AND company_id = ?')
                 ->execute(array($id, $companyKeyValue));
+            HrisAttachments::replace($pdo, 'regulation', $id, array());
             $oldPath = regSafePath(isset($existing['file_path']) ? $existing['file_path'] : '');
             if ($oldPath !== null) {
                 @unlink($oldPath);
