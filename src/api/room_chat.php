@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 
 header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
@@ -116,6 +116,8 @@ function chatResolveStoredTimezone(PDO $pdo)
 
 $accountTimezone = chatResolveAccountTimezone($pdo, $user, $companyKey);
 $storedTimezone = chatResolveStoredTimezone($pdo);
+$GLOBALS['accountTimezone'] = $accountTimezone;
+$GLOBALS['storedTimezone'] = $storedTimezone;
 date_default_timezone_set($accountTimezone);
 
 function chatEnsureColumn(PDO $pdo, $table, $column, $definition)
@@ -212,6 +214,288 @@ function chatEnsureGroupSchema(PDO $pdo)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     } catch (PDOException $e) {
     }
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_groups (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            company_id INT NOT NULL,
+            name VARCHAR(150) NOT NULL DEFAULT "Ruang Obrolan Karyawan",
+            description TEXT NULL,
+            avatar_url VARCHAR(255) NULL,
+            created_by INT NOT NULL,
+            created_at DATETIME NOT NULL,
+            UNIQUE KEY uq_company_group (company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_group_members (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            group_id INT NOT NULL,
+            user_id INT NOT NULL,
+            status ENUM(\'active\',\'left\') NOT NULL DEFAULT \'active\',
+            joined_at DATETIME NOT NULL,
+            left_at DATETIME NULL,
+            UNIQUE KEY uq_group_user (group_id, user_id),
+            INDEX idx_group_status (group_id, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
+}
+
+function chatCompanyUsersQuery()
+{
+    return 'SELECT u.id, u.username, u.role,
+                   COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS full_name,
+                   e.photo AS avatar_url,
+                   COALESCE(NULLIF(e.position_name, ""), NULLIF(dg.title, ""), u.role) AS jabatan
+            FROM users u
+            LEFT JOIN employees e ON e.id = u.employee_id
+            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+            WHERE u.is_active = 1 AND COALESCE(u.company_id, e.company_id, 0) = ?';
+}
+
+function chatFindCompanyHrdUserId(PDO $pdo, $companyId)
+{
+    try {
+        $stmt = $pdo->prepare(chatCompanyUsersQuery() . ' AND u.role IN ("hr","admin","super_admin") ORDER BY FIELD(u.role,"hr","admin","super_admin"), u.id ASC LIMIT 1');
+        $stmt->execute(array((int)$companyId));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ? (int)$row['id'] : 0;
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+
+function chatPublicUrl($path)
+{
+    $path = trim(str_replace('\\', '/', (string)$path));
+    if ($path === '' || strpos($path, 'data:') === 0) return null;
+    $path = ltrim($path, '/');
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
+    $base = $host !== '' ? ($scheme . '://' . $host) : '';
+    $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
+    $prefix = '';
+    $pos = strpos($script, '/src/api/');
+    if ($pos !== false) $prefix = substr($script, 0, $pos);
+    if ($base !== '') return $base . $prefix . '/' . $path;
+    return '../../' . $path;
+}
+
+function chatEnsureCompanyGroup(PDO $pdo, $companyId, $currentUserId)
+{
+    $companyId = (int)$companyId;
+    $currentUserId = (int)$currentUserId;
+    $stmt = $pdo->prepare('SELECT * FROM room_chat_groups WHERE company_id = ? LIMIT 1');
+    $stmt->execute(array($companyId));
+    $group = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$group) {
+        $creatorId = chatFindCompanyHrdUserId($pdo, $companyId);
+        if ($creatorId <= 0) $creatorId = $currentUserId;
+        $now = gmdate('Y-m-d H:i:s');
+        $pdo->prepare('INSERT INTO room_chat_groups (company_id, name, description, avatar_url, created_by, created_at) VALUES (?, ?, NULL, NULL, ?, ?)')
+            ->execute(array($companyId, 'Ruang Obrolan Karyawan', $creatorId, $now));
+        $groupId = (int)$pdo->lastInsertId();
+        $stmt = $pdo->prepare('SELECT * FROM room_chat_groups WHERE id = ? LIMIT 1');
+        $stmt->execute(array($groupId));
+        $group = $stmt->fetch(PDO::FETCH_ASSOC);
+    }
+    if (!$group) {
+        throw new RuntimeException('Gagal menyiapkan grup perusahaan', 500);
+    }
+    $groupId = (int)$group['id'];
+    $countStmt = $pdo->prepare('SELECT COUNT(*) FROM room_chat_group_members WHERE group_id = ?');
+    $countStmt->execute(array($groupId));
+    $memberCount = (int)$countStmt->fetchColumn();
+    if ($memberCount === 0) {
+        $usersStmt = $pdo->prepare(chatCompanyUsersQuery() . ' ORDER BY u.id ASC');
+        $usersStmt->execute(array($companyId));
+        $ins = $pdo->prepare('INSERT IGNORE INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "active", NOW(), NULL)');
+        foreach ($usersStmt->fetchAll(PDO::FETCH_ASSOC) as $u) {
+            $ins->execute(array($groupId, (int)$u['id']));
+        }
+    }
+    return $group;
+}
+
+function chatGetCompanyGroup(PDO $pdo, $companyId, $currentUserId)
+{
+    $group = chatEnsureCompanyGroup($pdo, $companyId, $currentUserId);
+    $stmt = $pdo->prepare('SELECT * FROM room_chat_groups WHERE id = ? LIMIT 1');
+    $stmt->execute(array((int)$group['id']));
+    $fresh = $stmt->fetch(PDO::FETCH_ASSOC);
+    return $fresh ? $fresh : $group;
+}
+
+function chatGroupMembership(PDO $pdo, $groupId, $userId)
+{
+    try {
+        $stmt = $pdo->prepare('SELECT status, left_at FROM room_chat_group_members WHERE group_id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute(array((int)$groupId, (int)$userId));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ? $row : null;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+
+function chatUserLeftAtForRoom(PDO $pdo, array $room, $userId)
+{
+    if (!in_array((string)(isset($room['room_type']) ? $room['room_type'] : ''), array('group', 'company_general'), true)) {
+        return null;
+    }
+    $group = chatGetCompanyGroup($pdo, (int)$room['company_id'], (int)$userId);
+    $membership = chatGroupMembership($pdo, (int)$group['id'], (int)$userId);
+    if ($membership && $membership['status'] === 'left' && !empty($membership['left_at'])) {
+        return (string)$membership['left_at'];
+    }
+    return null;
+}
+
+function chatGroupMembersPayload(PDO $pdo, $groupId)
+{
+    $stmt = $pdo->prepare(
+        'SELECT m.user_id, m.status, u.role,
+                COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS name,
+                COALESCE(NULLIF(e.position_name, ""), NULLIF(dg.title, ""), u.role) AS jabatan,
+                e.photo AS avatar_path
+         FROM room_chat_group_members m
+         JOIN users u ON u.id = m.user_id
+         LEFT JOIN employees e ON e.id = u.employee_id
+         LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+         WHERE m.group_id = ?
+         ORDER BY name ASC, m.user_id ASC'
+    );
+    $stmt->execute(array((int)$groupId));
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $active = array();
+    $all = array();
+    foreach ($rows as $r) {
+        $item = array(
+            'user_id' => (int)$r['user_id'],
+            'name' => (string)$r['name'],
+            'jabatan' => isset($r['jabatan']) ? (string)$r['jabatan'] : '',
+            'avatar_url' => !empty($r['avatar_path']) ? chatPublicUrl($r['avatar_path']) : null,
+            'status' => (string)$r['status'],
+        );
+        $all[] = $item;
+        if ($r['status'] === 'active') {
+            $active[] = $item;
+        }
+    }
+    return array('active' => $active, 'all' => $all);
+}
+
+function chatAvailableGroupUsers(PDO $pdo, $companyId, $groupId)
+{
+    $stmt = $pdo->prepare(
+        chatCompanyUsersQuery() . ' AND NOT EXISTS (
+            SELECT 1 FROM room_chat_group_members gm
+            WHERE gm.group_id = ? AND gm.user_id = u.id AND gm.status = "active"
+        ) ORDER BY full_name ASC, u.id ASC'
+    );
+    $stmt->execute(array((int)$companyId, (int)$groupId));
+    $out = array();
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $out[] = array(
+            'user_id' => (int)$r['id'],
+            'name' => (string)$r['full_name'],
+            'jabatan' => isset($r['jabatan']) ? (string)$r['jabatan'] : '',
+            'avatar_url' => !empty($r['avatar_url']) ? chatPublicUrl($r['avatar_url']) : null,
+        );
+    }
+    return $out;
+}
+
+function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId)
+{
+    $group = chatGetCompanyGroup($pdo, $companyId, $currentUserId);
+    $groupId = (int)$group['id'];
+    $membersData = chatGroupMembersPayload($pdo, $groupId);
+    $activeMembers = array();
+    foreach ($membersData['active'] as $m) {
+        $activeMembers[] = array(
+            'user_id' => (int)$m['user_id'],
+            'name' => $m['name'],
+            'jabatan' => $m['jabatan'],
+            'avatar_url' => $m['avatar_url'],
+            'is_creator' => ((int)$m['user_id'] === (int)$group['created_by']),
+        );
+    }
+    $membership = chatGroupMembership($pdo, $groupId, $currentUserId);
+    $isMember = $membership && $membership['status'] === 'active';
+    $leftAt = ($membership && $membership['status'] === 'left' && !empty($membership['left_at'])) ? (string)$membership['left_at'] : null;
+    $leftAtIso = null;
+    if ($leftAt !== null) {
+        list($leftAtIso,) = chatFormatTime($leftAt, $GLOBALS['accountTimezone'], $GLOBALS['storedTimezone']);
+    }
+    return array(
+        'id' => $groupId,
+        'name' => isset($group['name']) ? (string)$group['name'] : 'Ruang Obrolan Karyawan',
+        'description' => isset($group['description']) && $group['description'] !== null ? (string)$group['description'] : '',
+        'avatar_url' => !empty($group['avatar_url']) ? chatPublicUrl($group['avatar_url']) : null,
+        'created_by' => (int)$group['created_by'],
+        'is_creator' => ((int)$group['created_by'] === (int)$currentUserId),
+        'is_member' => (bool)$isMember,
+        'left_at' => $leftAtIso,
+        'member_count' => count($activeMembers),
+        'members' => $activeMembers,
+        'available_users' => chatAvailableGroupUsers($pdo, $companyId, $groupId),
+    );
+}
+
+function chatSaveImageUpload($field, $dirRelative = 'uploads/chat')
+{
+    if (!isset($_FILES[$field]) || !is_array($_FILES[$field])) return null;
+    $file = $_FILES[$field];
+    $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+    if ($err === UPLOAD_ERR_NO_FILE) return null;
+    if ($err !== UPLOAD_ERR_OK) throw new InvalidArgumentException('Gagal mengunggah file', 422);
+    $original = isset($file['name']) ? basename((string)$file['name']) : '';
+    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    if (!in_array($ext, array('jpg','jpeg','png','gif','webp'), true)) {
+        throw new InvalidArgumentException('Format avatar tidak didukung', 422);
+    }
+    if (!is_uploaded_file($tmp)) throw new InvalidArgumentException('Upload tidak valid', 422);
+    $bytes = @file_get_contents($tmp);
+    if ($bytes === false || strlen($bytes) > 5 * 1024 * 1024) {
+        throw new InvalidArgumentException('Ukuran avatar terlalu besar (maks 5MB)', 422);
+    }
+    $dir = __DIR__ . '/../../' . $dirRelative;
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) throw new RuntimeException('Folder upload tidak tersedia', 500);
+    $name = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+    $dest = $dir . DIRECTORY_SEPARATOR . $name;
+    if (@file_put_contents($dest, $bytes) === false) throw new RuntimeException('Gagal menyimpan avatar', 500);
+    return $dirRelative . '/' . $name;
+}
+
+function chatExtractUrls($text)
+{
+    $text = (string)$text;
+    if ($text === '') return array();
+    preg_match_all('/(https?:\/\/[^\s]+|www\.[^\s]+)/i', $text, $m);
+    $urls = array();
+    foreach ((isset($m[1]) ? $m[1] : array()) as $u) {
+        $u = rtrim($u, ".,);]}>\"'");
+        if ($u === '') continue;
+        if (stripos($u, 'www.') === 0) $u = 'http://' . $u;
+        if (!in_array($u, $urls, true)) $urls[] = $u;
+    }
+    return $urls;
+}
+
+function chatMediaCategory($name, $mime)
+{
+    $ext = strtolower(pathinfo((string)$name, PATHINFO_EXTENSION));
+    $mime = strtolower((string)$mime);
+    $photos = array('jpg','jpeg','png','gif','webp');
+    $videos = array('mp4','mov','avi','mkv','webm');
+    $docs = array('pdf','doc','docx','xls','xlsx','ppt','pptx','txt','csv','zip','rar');
+    if (in_array($ext, $photos, true) || strpos($mime, 'image/') === 0) return 'photos';
+    if (in_array($ext, $videos, true) || strpos($mime, 'video/') === 0) return 'videos';
+    if (in_array($ext, $docs, true)) return 'docs';
+    return null;
 }
 
 chatEnsureSchema($pdo);
@@ -266,12 +550,9 @@ function chatTotalRecipients(PDO $pdo, array $room, array $msg)
         try {
             $companyId = (int)(isset($room['company_id']) ? $room['company_id'] : 0);
             $senderId = (int)(isset($msg['sender_user_id']) ? $msg['sender_user_id'] : 0);
-            $stmt = $pdo->prepare(
-                'SELECT COUNT(DISTINCT u.id) FROM users u
-                 LEFT JOIN employees e ON e.id = u.employee_id
-                 WHERE u.is_active = 1 AND COALESCE(u.company_id, e.company_id, 0) = ? AND u.id <> ?'
-            );
-            $stmt->execute(array($companyId, $senderId));
+            $group = chatEnsureCompanyGroup($pdo, $companyId, $senderId > 0 ? $senderId : 0);
+            $stmt = $pdo->prepare('SELECT COUNT(DISTINCT user_id) FROM room_chat_group_members WHERE group_id = ? AND status = "active" AND user_id <> ?');
+            $stmt->execute(array((int)$group['id'], $senderId));
             return (int)$stmt->fetchColumn();
         } catch (Exception $e) {
             return 0;
@@ -668,6 +949,105 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
     try {
         chatEnsureGeneral($pdo, $companyKey);
+        $companyGroup = chatEnsureCompanyGroup($pdo, $companyKey, $userId);
+
+        if ($actionGet === 'group_info') {
+            Json::ok('OK', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId)));
+        }
+
+        if ($actionGet === 'group_media') {
+            $room = chatFindRoom($pdo, $companyKey, chatEnsureGeneral($pdo, $companyKey));
+            if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) Json::error('Room chat tidak ditemukan', 404);
+            $leftAt = chatUserLeftAtForRoom($pdo, $room, $userId);
+            $sql = 'SELECT m.*, COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), m.sender_name, u.username, "User") AS sender_display
+                    FROM chat_messages m
+                    LEFT JOIN users u ON u.id = m.sender_user_id
+                    LEFT JOIN employees e ON e.id = u.employee_id
+                    WHERE m.room_id = ?';
+            $params = array((int)$room['id']);
+            if ($leftAt !== null) { $sql .= ' AND m.created_at <= ?'; $params[] = $leftAt; }
+            $sql .= ' ORDER BY m.id ASC';
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
+            $links = array(); $photos = array(); $videos = array(); $docs = array();
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $m) {
+                list($iso, $label) = chatFormatTime(isset($m['created_at']) ? $m['created_at'] : null, $accountTimezone, $storedTimezone);
+                $senderDisplay = (string)(isset($m['sender_display']) ? $m['sender_display'] : '');
+                $msgText = isset($m['message']) ? (string)$m['message'] : '';
+                foreach (chatExtractUrls($msgText) as $url) {
+                    $links[] = array(
+                        'id' => (int)$m['id'],
+                        'url' => $url,
+                        'message' => $msgText,
+                        'sender_name' => $senderDisplay,
+                        'created_at_iso' => $iso,
+                        'time_label' => $label,
+                    );
+                }
+                $attName = isset($m['attachment_name']) ? (string)$m['attachment_name'] : '';
+                $attPath = isset($m['attachment_path']) ? (string)$m['attachment_path'] : '';
+                $attMime = isset($m['attachment_mime']) ? (string)$m['attachment_mime'] : '';
+                if ($attPath !== '' && $attName !== '') {
+                    $cat = chatMediaCategory($attName, $attMime);
+                    if ($cat !== null) {
+                        $item = array(
+                            'id' => (int)$m['id'],
+                            'file_name' => $attName,
+                            'file_url' => chatPublicUrl($attPath),
+                            'file_mime' => $attMime,
+                            'sender_name' => $senderDisplay,
+                            'created_at_iso' => $iso,
+                            'time_label' => $label,
+                            'message' => $msgText,
+                        );
+                        if ($cat === 'photos') $photos[] = $item;
+                        elseif ($cat === 'videos') $videos[] = $item;
+                        elseif ($cat === 'docs') $docs[] = $item;
+                    }
+                }
+            }
+            Json::ok('OK', array('data' => array('links' => $links, 'photos' => $photos, 'videos' => $videos, 'docs' => $docs)));
+        }
+
+        if ($actionGet === 'export_chat') {
+            $room = chatFindRoom($pdo, $companyKey, chatEnsureGeneral($pdo, $companyKey));
+            if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) Json::error('Room chat tidak ditemukan', 404);
+            $leftAt = chatUserLeftAtForRoom($pdo, $room, $userId);
+            $sql = 'SELECT m.*, COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), m.sender_name, u.username, "User") AS sender_display
+                    FROM chat_messages m
+                    LEFT JOIN users u ON u.id = m.sender_user_id
+                    LEFT JOIN employees e ON e.id = u.employee_id
+                    WHERE m.room_id = ?';
+            $params = array((int)$room['id']);
+            if ($leftAt !== null) { $sql .= ' AND m.created_at <= ?'; $params[] = $leftAt; }
+            $sql .= ' ORDER BY m.id ASC';
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
+            $lines = array();
+            $groupName = isset($companyGroup['name']) ? (string)$companyGroup['name'] : 'Ruang Obrolan Karyawan';
+            $lines[] = 'Ekspor Chat - ' . $groupName;
+            $lines[] = 'Perusahaan ID: ' . $companyKey;
+            $lines[] = '';
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $m) {
+                $dt = isset($m['created_at']) ? (string)$m['created_at'] : '';
+                $label = $dt;
+                try {
+                    $source = $storedTimezone !== '' ? $storedTimezone : 'UTC';
+                    $d = new DateTimeImmutable($dt, new DateTimeZone($source));
+                    $d = $d->setTimezone(new DateTimeZone($accountTimezone));
+                    $label = $d->format('d/m/Y H:i');
+                } catch (Exception $e) {}
+                $senderDisplay = (string)(isset($m['sender_display']) ? $m['sender_display'] : '');
+                $msgText = trim((string)(isset($m['message']) ? $m['message'] : ''));
+                $line = '[' . $label . '] ' . $senderDisplay . ': ' . $msgText;
+                $attName = isset($m['attachment_name']) ? trim((string)$m['attachment_name']) : '';
+                if ($attName !== '') $line .= ($msgText !== '' ? ' ' : '') . '[Lampiran: ' . $attName . ']';
+                $lines[] = $line;
+            }
+            $content = implode("\n", $lines);
+            $filename = 'chat-export-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $groupName) . '-' . date('Ymd-His') . '.txt';
+            Json::ok('OK', array('data' => array('content' => $content, 'filename' => $filename)));
+        }
 
         if ($actionGet === 'message_info') {
             $messageId = isset($_GET['message_id']) ? (int)$_GET['message_id'] : 0;
@@ -723,9 +1103,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) {
                 Json::error('Room chat tidak ditemukan', 404);
             }
-            chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
+            $leftAt = chatUserLeftAtForRoom($pdo, $room, $userId);
+            if ($leftAt === null) {
+                chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
+            }
             $sql = 'SELECT * FROM chat_messages WHERE room_id = ?';
             $params = array($roomId);
+            if ($leftAt !== null) {
+                $sql .= ' AND created_at <= ?';
+                $params[] = $leftAt;
+            }
             $afterId = isset($_GET['after_id']) ? (int)$_GET['after_id'] : 0;
             if ($afterId > 0) {
                 $sql .= ' AND id > ?';
@@ -1028,6 +1415,13 @@ try {
         if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) {
             Json::error('Room chat tidak ditemukan', 404);
         }
+        if (in_array((string)$room['room_type'], array('group', 'company_general'), true)) {
+            $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
+            $membership = chatGroupMembership($pdo, (int)$group['id'], $userId);
+            if ($membership && $membership['status'] === 'left') {
+                Json::error('Anda telah keluar dari grup ini dan tidak dapat mengirim pesan', 403);
+            }
+        }
         if ($replyToId !== null) {
             $chk = $pdo->prepare('SELECT id FROM chat_messages WHERE id = ? AND room_id = ? LIMIT 1');
             $chk->execute(array($replyToId, $roomId));
@@ -1087,7 +1481,9 @@ try {
         if ($roomId <= 0) Json::error('room_id wajib diisi', 422);
         $room = chatFindRoom($pdo, $companyKey, $roomId);
         if (!$room || !chatCanAccess($pdo, $room, $companyKey, $userId)) Json::error('Room chat tidak ditemukan', 404);
-        chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
+        if (chatUserLeftAtForRoom($pdo, $room, $userId) === null) {
+            chatMarkRoomRead($pdo, $roomId, $userId, $accountTimezone, $storedTimezone);
+        }
         Json::ok('OK', array('data' => array('room_id' => $roomId)));
     }
 
@@ -1143,6 +1539,9 @@ try {
             $isGroupTarget = ($t === 'group' || (is_array($t) && isset($t['room_type']) && $t['room_type'] === 'group') || (is_array($t) && isset($t['group']) && $t['group']));
             if ($isGroupTarget) {
                 $targetRoomId = chatEnsureGeneral($pdo, $companyKey);
+                $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
+                $membership = chatGroupMembership($pdo, (int)$group['id'], $userId);
+                if ($membership && $membership['status'] === 'left') continue;
             } else {
                 $receiverId = (int)(is_array($t) ? (isset($t['receiver_id']) ? $t['receiver_id'] : (isset($t['user_id']) ? $t['user_id'] : 0)) : $t);
                 if ($receiverId <= 0 || $receiverId === $userId) continue;
@@ -1169,6 +1568,86 @@ try {
             $pdo->prepare('UPDATE chat_rooms SET updated_at = ? WHERE id = ? AND company_id = ?')->execute(array($now, $targetRoomId, $companyKey));
         }
         Json::ok('Pesan diteruskan', array('data' => array('forwarded_count' => count($createdIds), 'message_ids' => $createdIds)));
+    }
+
+    if ($action === 'update_group_info') {
+        $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
+        $membership = chatGroupMembership($pdo, (int)$group['id'], $userId);
+        if (!$membership || $membership['status'] !== 'active') {
+            Json::error('Anda bukan anggota aktif grup ini', 403);
+        }
+        $isCreator = ((int)$group['created_by'] === (int)$userId);
+        $updates = array();
+        $params = array();
+        if (array_key_exists('description', $body) || isset($_POST['description'])) {
+            $desc = array_key_exists('description', $body) ? $body['description'] : $_POST['description'];
+            $updates[] = 'description = ?';
+            $params[] = $desc === null ? null : trim((string)$desc);
+        }
+        $nameSent = array_key_exists('name', $body) || isset($_POST['name']);
+        $avatarPath = chatSaveImageUpload('avatar');
+        if ($nameSent || $avatarPath !== null) {
+            if (!$isCreator) Json::error('Hanya pembuat grup yang dapat mengubah nama atau foto grup', 403);
+            if ($nameSent) {
+                $name = trim((string)(array_key_exists('name', $body) ? $body['name'] : $_POST['name']));
+                if ($name === '') Json::error('Nama grup wajib diisi', 422);
+                $updates[] = 'name = ?';
+                $params[] = mb_substr($name, 0, 150);
+            }
+            if ($avatarPath !== null) {
+                $updates[] = 'avatar_url = ?';
+                $params[] = $avatarPath;
+            }
+        }
+        if ($updates) {
+            $params[] = (int)$group['id'];
+            $pdo->prepare('UPDATE room_chat_groups SET ' . implode(', ', $updates) . ' WHERE id = ?')->execute($params);
+        }
+        Json::ok('Info grup diperbarui', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId)));
+    }
+
+    if ($action === 'add_group_members') {
+        $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
+        if ((int)$group['created_by'] !== (int)$userId) {
+            Json::error('Hanya pembuat grup yang dapat menambahkan anggota', 403);
+        }
+        $idsRaw = isset($body['user_ids']) ? $body['user_ids'] : (isset($_POST['user_ids']) ? $_POST['user_ids'] : array());
+        if (is_string($idsRaw)) {
+            $decoded = json_decode($idsRaw, true);
+            $idsRaw = is_array($decoded) ? $decoded : array();
+        }
+        if (!is_array($idsRaw)) $idsRaw = array();
+        $ids = array();
+        foreach ($idsRaw as $idv) {
+            $idv = (int)(is_array($idv) ? (isset($idv['user_id']) ? $idv['user_id'] : (isset($idv['id']) ? $idv['id'] : 0)) : $idv);
+            if ($idv > 0 && !in_array($idv, $ids, true)) $ids[] = $idv;
+        }
+        $validStmt = $pdo->prepare(chatCompanyUsersQuery() . ' AND u.id = ? LIMIT 1');
+        $ins = $pdo->prepare('INSERT INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "active", NOW(), NULL)
+                              ON DUPLICATE KEY UPDATE status = "active", joined_at = NOW(), left_at = NULL');
+        $added = 0;
+        foreach ($ids as $uid) {
+            $validStmt->execute(array($companyKey, $uid));
+            if ($validStmt->fetch(PDO::FETCH_ASSOC)) {
+                $ins->execute(array((int)$group['id'], $uid));
+                $added++;
+            }
+        }
+        $payload = chatGroupInfoPayload($pdo, $companyKey, $userId);
+        $payload['added_count'] = $added;
+        Json::ok('Anggota grup diperbarui', array('data' => $payload));
+    }
+
+    if ($action === 'leave_group') {
+        $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
+        $stmt = $pdo->prepare('UPDATE room_chat_group_members SET status = "left", left_at = NOW() WHERE group_id = ? AND user_id = ?');
+        $stmt->execute(array((int)$group['id'], $userId));
+        if ($stmt->rowCount() <= 0) {
+            $ins = $pdo->prepare('INSERT INTO room_chat_group_members (group_id, user_id, status, joined_at, left_at) VALUES (?, ?, "left", NOW(), NOW())
+                                  ON DUPLICATE KEY UPDATE status = "left", left_at = NOW()');
+            $ins->execute(array((int)$group['id'], $userId));
+        }
+        Json::ok('Anda telah keluar dari grup', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId)));
     }
 
     Json::error('Aksi tidak dikenal', 400);
