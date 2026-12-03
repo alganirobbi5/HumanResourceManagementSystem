@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../common/DBConnection.php';
+require_once __DIR__ . '/CompanyProfileService.php';
 
 class AttendanceLocationService
 {
@@ -113,11 +114,10 @@ class AttendanceLocationService
             throw new InvalidArgumentException('Koordinat GPS tidak valid (0,0)', 422);
         }
 
-        $locations = $this->locations($companyId);
-        if (!$locations) {
-            throw new InvalidArgumentException('Lokasi kantor belum diatur untuk perusahaan Anda', 422);
-        }
+        $profileService = new CompanyProfileService($this->pdo);
+        $locationRequired = $companyId !== null ? $profileService->isLocationRequired($companyId) : true;
 
+        $locations = $this->locations($companyId);
         $tolerance = $this->accuracy($gpsAccuracy);
         $nearest = null;
         $minDistance = null;
@@ -132,6 +132,23 @@ class AttendanceLocationService
                 $minDistance = $distance;
                 $nearest = $location;
             }
+        }
+
+        if (!$locationRequired) {
+            return array(
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'gps_accuracy' => $tolerance,
+                'min_distance' => $minDistance,
+                'nearest_location' => $nearest,
+                'radius_meter' => $nearest ? (float)$nearest['radius_meter'] : 0.0,
+                'effective_radius' => $nearest ? ((float)$nearest['radius_meter'] + $tolerance) : 0.0,
+                'location_required' => false
+            );
+        }
+
+        if (!$locations) {
+            throw new InvalidArgumentException('Lokasi kantor belum diatur untuk perusahaan Anda', 422);
         }
 
         $radius = (float)$nearest['radius_meter'];
@@ -152,7 +169,8 @@ class AttendanceLocationService
             'min_distance' => $minDistance,
             'nearest_location' => $nearest,
             'radius_meter' => $radius,
-            'effective_radius' => $effectiveRadius
+            'effective_radius' => $effectiveRadius,
+            'location_required' => true
         );
     }
 }
