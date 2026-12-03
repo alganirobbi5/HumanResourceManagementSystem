@@ -119,27 +119,73 @@ function simpanLampiranUpload($file, $companyId)
     return array('ok' => true, 'value' => $value);
 }
 
-// Lampiran: dukung multipart file (baru) dan base64 JSON (lama).
+// Lampiran: dukung multipart/base64 tunggal (lama) dan multi-attachment (baru).
 $attachment = '';
-$uploadFieldKeys = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image');
+$attachments = array();
+$uploadFieldKeys = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'attachments', 'files');
 foreach ($uploadFieldKeys as $ufk) {
-    if (isset($_FILES[$ufk])) {
-        $upload = simpanLampiranUpload($_FILES[$ufk], $companyId);
-        if ($upload !== null) {
-            if (!$upload['ok']) {
-                Json::error($upload['message'], 422);
-            }
-            $attachment = $upload['value'];
+    if (!isset($_FILES[$ufk])) continue;
+    $f = $_FILES[$ufk];
+    if (is_array($f['name'])) {
+        $count = count($f['name']);
+        for ($i = 0; $i < $count; $i++) {
+            $one = array(
+                'name' => $f['name'][$i],
+                'type' => isset($f['type'][$i]) ? $f['type'][$i] : '',
+                'tmp_name' => $f['tmp_name'][$i],
+                'error' => $f['error'][$i],
+                'size' => $f['size'][$i],
+            );
+            if ((int)$one['error'] === UPLOAD_ERR_NO_FILE) continue;
+            $upload = simpanLampiranUpload($one, $companyId);
+            if ($upload === null) continue;
+            if (!$upload['ok']) Json::error($upload['message'], 422);
+            $attachments[] = $upload['value'];
         }
-        break;
+    } else {
+        $upload = simpanLampiranUpload($f, $companyId);
+        if ($upload !== null) {
+            if (!$upload['ok']) Json::error($upload['message'], 422);
+            $attachments[] = $upload['value'];
+        }
+    }
+    if (!empty($attachments)) break;
+}
+
+if (empty($attachments)) {
+    $rawAtt = null;
+    if (isset($data['attachments'])) $rawAtt = $data['attachments'];
+    elseif (isset($data['attachment'])) $rawAtt = $data['attachment'];
+    if ($rawAtt !== null && $rawAtt !== '' && $rawAtt !== '[]') {
+        $items = array();
+        if (is_array($rawAtt)) {
+            $items = $rawAtt;
+        } elseif (is_string($rawAtt)) {
+            $trimmed = trim($rawAtt);
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded)) {
+                $items = (isset($decoded[0]) && is_array($decoded[0])) ? $decoded : array($decoded);
+            } elseif ($trimmed !== '') {
+                $items = array($trimmed);
+            }
+        }
+        foreach ($items as $it) {
+            if ($it === null || $it === '') continue;
+            $val = is_string($it) ? $it : json_encode($it);
+            $check = validateAttachment($val);
+            if (!$check['ok']) Json::error($check['message'], 422);
+            $attachments[] = $check['value'];
+        }
     }
 }
-if ($attachment === '' && isset($data['attachment']) && (string)$data['attachment'] !== '') {
-    $check = validateAttachment($data['attachment']);
-    if (!$check['ok']) {
-        Json::error($check['message'], 422);
-    }
-    $attachment = $check['value'];
+
+if (count($attachments) === 1) {
+    $attachment = $attachments[0];
+} elseif (count($attachments) > 1) {
+    $attachment = json_encode(array_map(function ($v) {
+        $d = json_decode($v, true);
+        return is_array($d) ? $d : $v;
+    }, $attachments));
 }
 
 function tambahPengumumanParseRecipientIds(array $data)
@@ -560,10 +606,14 @@ function validateAttachment($value)
 
     $decoded = json_decode($raw, true);
     $dataUrl = $raw;
-    $namaFile = '';
     if (is_array($decoded)) {
         $dataUrl = isset($decoded['dataUrl']) ? (string)$decoded['dataUrl'] : '';
-        $namaFile = isset($decoded['namaFile']) ? (string)$decoded['namaFile'] : '';
+        $url = isset($decoded['url']) ? (string)$decoded['url'] : (isset($decoded['path']) ? (string)$decoded['path'] : '');
+        if ($dataUrl === '' && $url !== '') {
+            return array('ok' => true, 'value' => $raw);
+        }
+    } elseif (preg_match('/^https?:\/\//i', $raw)) {
+        return array('ok' => true, 'value' => $raw);
     }
 
     $pos = strpos($dataUrl, ';base64,');

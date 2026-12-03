@@ -296,19 +296,72 @@ try {
     $sets = array('subject = ?', 'description = ?', 'update_by = ?', 'update_date = NOW()', 'target_type = ?', 'target_filter_summary = ?', 'target_division_id = ?');
     $updateParams = array($title, $message, $updateBy, $targetType, $targetFilterJson, $targetType === 'division' ? $targetDivisionId : null);
     if ($hasAttachment) {
-        $lampiranBaru = null;
-        if (isset($_FILES['attachment'])) {
-            $upload = simpanLampiranUpload($_FILES['attachment'], $companyId);
-            if ($upload !== null) {
-                if (!$upload['ok']) Json::error($upload['message'], 422);
-                $lampiranBaru = $upload['value'];
+        $attachments = array();
+        $uploadFieldKeys = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'attachments', 'files');
+        foreach ($uploadFieldKeys as $ufk) {
+            if (!isset($_FILES[$ufk])) continue;
+            $f = $_FILES[$ufk];
+            if (is_array($f['name'])) {
+                $count = count($f['name']);
+                for ($i = 0; $i < $count; $i++) {
+                    $one = array('name'=>$f['name'][$i],'type'=>isset($f['type'][$i])?$f['type'][$i]:'','tmp_name'=>$f['tmp_name'][$i],'error'=>$f['error'][$i],'size'=>$f['size'][$i]);
+                    if ((int)$one['error'] === UPLOAD_ERR_NO_FILE) continue;
+                    $upload = simpanLampiranUpload($one, $companyId);
+                    if ($upload === null) continue;
+                    if (!$upload['ok']) Json::error($upload['message'], 422);
+                    $attachments[] = $upload['value'];
+                }
+            } else {
+                $upload = simpanLampiranUpload($f, $companyId);
+                if ($upload !== null) {
+                    if (!$upload['ok']) Json::error($upload['message'], 422);
+                    $attachments[] = $upload['value'];
+                }
             }
-        } elseif (isset($data['attachment']) && (string)$data['attachment'] !== '') {
-            $check = validateAttachment($data['attachment']);
-            if (!$check['ok']) Json::error($check['message'], 422);
-            $lampiranBaru = $check['value'];
+            if (!empty($attachments)) break;
         }
-        if ($lampiranBaru !== null) {
+
+        $attachmentProvided = array_key_exists('attachment', $data) || array_key_exists('attachments', $data);
+        if (empty($attachments) && $attachmentProvided) {
+            $rawAtt = array_key_exists('attachments', $data) ? $data['attachments'] : $data['attachment'];
+            if ($rawAtt === null || $rawAtt === '' || $rawAtt === '[]') {
+                $attachments = array();
+            } else {
+                $items = array();
+                if (is_array($rawAtt)) {
+                    $items = $rawAtt;
+                } elseif (is_string($rawAtt)) {
+                    $trimmed = trim($rawAtt);
+                    $decoded = json_decode($trimmed, true);
+                    if (is_array($decoded)) {
+                        $items = (isset($decoded[0]) && is_array($decoded[0])) ? $decoded : array($decoded);
+                    } elseif ($trimmed !== '') {
+                        $items = array($trimmed);
+                    }
+                }
+                foreach ($items as $it) {
+                    if ($it === null || $it === '') continue;
+                    $val = is_string($it) ? $it : json_encode($it);
+                    $check = validateAttachment($val);
+                    if (!$check['ok']) Json::error($check['message'], 422);
+                    $attachments[] = $check['value'];
+                }
+            }
+            $lampiranBaru = count($attachments) === 1
+                ? $attachments[0]
+                : (count($attachments) > 1 ? json_encode(array_map(function ($v) {
+                    $d = json_decode($v, true);
+                    return is_array($d) ? $d : $v;
+                }, $attachments)) : '');
+            $sets[] = 'attachment = ?';
+            $updateParams[] = $lampiranBaru;
+        } elseif (!empty($attachments)) {
+            $lampiranBaru = count($attachments) === 1
+                ? $attachments[0]
+                : json_encode(array_map(function ($v) {
+                    $d = json_decode($v, true);
+                    return is_array($d) ? $d : $v;
+                }, $attachments));
             $sets[] = 'attachment = ?';
             $updateParams[] = $lampiranBaru;
         }
@@ -383,10 +436,14 @@ function validateAttachment($value)
 
     $decoded = json_decode($raw, true);
     $dataUrl = $raw;
-    $namaFile = '';
     if (is_array($decoded)) {
         $dataUrl = isset($decoded['dataUrl']) ? (string)$decoded['dataUrl'] : '';
-        $namaFile = isset($decoded['namaFile']) ? (string)$decoded['namaFile'] : '';
+        $url = isset($decoded['url']) ? (string)$decoded['url'] : (isset($decoded['path']) ? (string)$decoded['path'] : '');
+        if ($dataUrl === '' && $url !== '') {
+            return array('ok' => true, 'value' => $raw);
+        }
+    } elseif (preg_match('/^https?:\/\//i', $raw)) {
+        return array('ok' => true, 'value' => $raw);
     }
 
     $pos = strpos($dataUrl, ';base64,');
