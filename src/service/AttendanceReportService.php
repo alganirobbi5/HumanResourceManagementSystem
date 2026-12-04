@@ -57,6 +57,24 @@ class AttendanceReportService
         }
     }
 
+    private function normalizeSecondSelfieUrl($path, $id, $scope = '')
+    {
+        $path = trim((string)$path);
+        if ($path === '') {
+            return null;
+        }
+        require_once __DIR__ . '/../helper/UploadStorage.php';
+        $normalized = UploadStorage::normalizeAttachmentUrl($path);
+        if ($normalized !== null) {
+            return $normalized;
+        }
+        $url = 'selfie.php?id=' . (int)$id . '&type=second_clock_in';
+        if ($scope !== '') {
+            $url .= '&scope=' . rawurlencode($scope);
+        }
+        return AttendanceService::absoluteSelfieUrl($url);
+    }
+
     private function pickColumn($table, array $candidates)
     {
         foreach ($candidates as $column) {
@@ -211,13 +229,17 @@ class AttendanceReportService
                     ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out') : null,
                 'pulang_selfie_url' => !empty($row['selfie_out_path'])
                     ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out') : null,
-                'has_second_clock_in' => !empty($row['second_clock_in']) || !empty($row['second_selfie_path']),
+                'has_second_clock_in' => (!empty($row['second_clock_in']) || !empty($row['second_selfie_path'])),
                 'second_clock_in' => $this->secondClockInFullWib(
                     isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
                     isset($row['date']) ? $row['date'] : null
                 ),
-                'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in') : null,
+                'jam_absen_kedua' => $this->secondClockInFullWib(
+                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
+                    isset($row['date']) ? $row['date'] : null
+                ),
+                'second_selfie_url' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], ''),
+                'foto_absen_kedua' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], ''),
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
                 'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,
@@ -309,7 +331,9 @@ class AttendanceReportService
                 'pulang_selfie_url' => !empty($row['selfie_pulang']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin') : null,
                 'has_second_clock_in' => (!empty($row['second_clock_in']) || !empty($row['second_selfie_path'])),
                 'second_clock_in' => $this->secondClockInFullWib(isset($row['second_clock_in']) ? $row['second_clock_in'] : null, isset($row['tanggal']) ? $row['tanggal'] : null),
-                'second_selfie_url' => !empty($row['second_selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin') : null,
+                'jam_absen_kedua' => $this->secondClockInFullWib(isset($row['second_clock_in']) ? $row['second_clock_in'] : null, isset($row['tanggal']) ? $row['tanggal'] : null),
+                'second_selfie_url' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], 'admin'),
+                'foto_absen_kedua' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], 'admin'),
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
                 'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null,
@@ -488,14 +512,17 @@ class AttendanceReportService
                 'work_duration' => ($clockOut !== null && $workDuration !== null) ? $workDuration : '-',
                 'status' => $status,
                 'location_name' => $this->resolveHistoryLocationName($row, $locations),
-                'has_second_clock_in' => !empty($row['second_clock_in']),
+                'has_second_clock_in' => (!empty($row['second_clock_in']) || !empty($row['second_selfie_path'])),
                 'second_clock_in' => $this->secondClockInFullWib(
                     isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
                     isset($row['date']) ? $row['date'] : null
                 ),
-                'second_selfie_url' => !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in')
-                    : null,
+                'jam_absen_kedua' => $this->secondClockInFullWib(
+                    isset($row['second_clock_in']) ? $row['second_clock_in'] : null,
+                    isset($row['date']) ? $row['date'] : null
+                ),
+                'second_selfie_url' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], ''),
+                'foto_absen_kedua' => $this->normalizeSecondSelfieUrl(isset($row['second_selfie_path']) ? $row['second_selfie_path'] : '', (int)$row['id'], ''),
                 'second_latitude' => isset($row['second_latitude']) ? $row['second_latitude'] : null,
                 'second_longitude' => isset($row['second_longitude']) ? $row['second_longitude'] : null,
                 'second_location_name' => isset($row['second_location_name']) ? $row['second_location_name'] : null

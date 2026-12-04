@@ -148,6 +148,14 @@ try {
             ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin'
             : null;
 
+        require_once __DIR__ . '/../helper/UploadStorage.php';
+        $secondClockVal = in_array('second_clock_in', $kolomAbsenKedua, true) && !empty($row['second_clock_in'])
+            ? (preg_match('/^\d{4}-\d{2}-\d{2}/', (string)$row['second_clock_in'])
+                ? (string)$row['second_clock_in']
+                : (string)$row['tanggal'] . ' ' . substr((string)$row['second_clock_in'], 0, 8))
+            : null;
+        $secondSelfiePath = in_array('second_selfie_path', $kolomAbsenKedua, true) && !empty($row['second_selfie_path']) ? (string)$row['second_selfie_path'] : '';
+        $secondSelfieUrl = $secondSelfiePath !== '' ? (UploadStorage::normalizeAttachmentUrl($secondSelfiePath) ?: AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')) : null;
         $data[] = array(
             'id' => (int)$row['id'],
             'record_type' => 'admin',
@@ -175,30 +183,14 @@ try {
             'selfie_url' => $selfieMasuk,
             'checkout_selfie_url' => $selfiePulang,
             'pulang_selfie_url' => $selfiePulang,
-            'has_second_clock_in' => (in_array('second_clock_in', $kolomAbsenKedua, true) && !empty($row['second_clock_in']))
-                || (in_array('second_selfie_path', $kolomAbsenKedua, true) && !empty($row['second_selfie_path'])),
-            'second_clock_in' => in_array('second_clock_in', $kolomAbsenKedua, true)
-                && !empty($row['second_clock_in'])
-                    ? (preg_match('/^\d{4}-\d{2}-\d{2}/', (string)$row['second_clock_in'])
-                        ? (string)$row['second_clock_in']
-                        : (string)$row['tanggal'] . ' ' . substr((string)$row['second_clock_in'], 0, 8))
-                    : null,
-            'second_selfie_url' => in_array('second_selfie_path', $kolomAbsenKedua, true)
-                && !empty($row['second_selfie_path'])
-                    ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
-                    : null,
-            'second_latitude' => in_array('second_latitude', $kolomAbsenKedua, true)
-                && isset($row['second_latitude'])
-                    ? $row['second_latitude']
-                    : null,
-            'second_longitude' => in_array('second_longitude', $kolomAbsenKedua, true)
-                && isset($row['second_longitude'])
-                    ? $row['second_longitude']
-                    : null,
-            'second_location_name' => in_array('second_location_name', $kolomAbsenKedua, true)
-                && isset($row['second_location_name'])
-                    ? $row['second_location_name']
-                    : null,
+            'has_second_clock_in' => (!empty($secondClockVal) || !empty($secondSelfieUrl)),
+            'second_clock_in' => $secondClockVal,
+            'jam_absen_kedua' => $secondClockVal,
+            'second_selfie_url' => $secondSelfieUrl,
+            'foto_absen_kedua' => $secondSelfieUrl,
+            'second_latitude' => in_array('second_latitude', $kolomAbsenKedua, true) && isset($row['second_latitude']) ? $row['second_latitude'] : null,
+            'second_longitude' => in_array('second_longitude', $kolomAbsenKedua, true) && isset($row['second_longitude']) ? $row['second_longitude'] : null,
+            'second_location_name' => in_array('second_location_name', $kolomAbsenKedua, true) && !empty($row['second_location_name']) ? (string)$row['second_location_name'] : null,
         );
     }
 

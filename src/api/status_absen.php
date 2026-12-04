@@ -40,6 +40,18 @@ function statusAbsenFullWib($value, $tanggal = null)
     }
 }
 
+function statusAbsenSecondSelfieUrl($path, $id, $scope = '')
+{
+    $path = trim((string)$path);
+    if ($path === '') return null;
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $u = UploadStorage::normalizeAttachmentUrl($path);
+    if ($u !== null) return $u;
+    $url = 'selfie.php?id=' . (int)$id . '&type=second_clock_in';
+    if ($scope !== '') $url .= '&scope=' . rawurlencode($scope);
+    return AttendanceService::absoluteSelfieUrl($url);
+}
+
 $user = Auth::requireApi();
 $companyId = Auth::companyId();
 try {
@@ -123,9 +135,11 @@ if (!$employee_id) {
                 "selfie_url" => isset($statusAdmin['selfie_url']) ? $statusAdmin['selfie_url'] : $statusAdmin['selfie_in_url'],
                 "checkout_selfie_url" => isset($statusAdmin['checkout_selfie_url']) ? $statusAdmin['checkout_selfie_url'] : $statusAdmin['selfie_out_url'],
                 "pulang_selfie_url" => isset($statusAdmin['pulang_selfie_url']) ? $statusAdmin['pulang_selfie_url'] : $statusAdmin['selfie_out_url'],
-                "has_second_clock_in" => (bool)(isset($statusAdmin['has_second_clock_in']) ? $statusAdmin['has_second_clock_in'] : false),
+                "has_second_clock_in" => (!empty($statusAdmin['second_clock_in']) || !empty($statusAdmin['second_selfie_url']) || !empty($statusAdmin['second_selfie_path'])),
                 "second_clock_in" => statusAbsenFullWib(isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null),
-                "second_selfie_url" => isset($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : null,
+                "jam_absen_kedua" => statusAbsenFullWib(isset($statusAdmin['second_clock_in']) ? $statusAdmin['second_clock_in'] : null),
+                "second_selfie_url" => !empty($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : statusAbsenSecondSelfieUrl(isset($statusAdmin['second_selfie_path']) ? $statusAdmin['second_selfie_path'] : '', (int)(isset($statusAdmin['id']) ? $statusAdmin['id'] : 0), 'admin'),
+                "foto_absen_kedua" => !empty($statusAdmin['second_selfie_url']) ? $statusAdmin['second_selfie_url'] : statusAbsenSecondSelfieUrl(isset($statusAdmin['second_selfie_path']) ? $statusAdmin['second_selfie_path'] : '', (int)(isset($statusAdmin['id']) ? $statusAdmin['id'] : 0), 'admin'),
                 "second_latitude" => isset($statusAdmin['second_latitude']) ? $statusAdmin['second_latitude'] : null,
                 "second_longitude" => isset($statusAdmin['second_longitude']) ? $statusAdmin['second_longitude'] : null,
                 "second_location_name" => isset($statusAdmin['second_location_name']) ? $statusAdmin['second_location_name'] : null,
@@ -262,11 +276,11 @@ if ($absen) {
             "selfie_url" => !empty($absen['selfie_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=in') : null,
             "checkout_selfie_url" => !empty($absen['selfie_out_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=out') : null,
             "pulang_selfie_url" => !empty($absen['selfie_out_path']) ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=out') : null,
-            "has_second_clock_in" => ($hasSecondClockIn || !empty($absen['second_selfie_path'])),
-            "second_clock_in" => statusAbsenFullWib($hasSecondClockIn ? $absen['second_clock_in'] : null, $tanggal),
-            "second_selfie_url" => !empty($absen['second_selfie_path'])
-                ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$absen['id'] . '&type=second_clock_in')
-                : null,
+            "has_second_clock_in" => (!empty($absen['second_clock_in']) || !empty($absen['second_selfie_path'])),
+            "second_clock_in" => statusAbsenFullWib(isset($absen['second_clock_in']) ? $absen['second_clock_in'] : null, $tanggal),
+            "jam_absen_kedua" => statusAbsenFullWib(isset($absen['second_clock_in']) ? $absen['second_clock_in'] : null, $tanggal),
+            "second_selfie_url" => statusAbsenSecondSelfieUrl(isset($absen['second_selfie_path']) ? $absen['second_selfie_path'] : '', (int)$absen['id'], ''),
+            "foto_absen_kedua" => statusAbsenSecondSelfieUrl(isset($absen['second_selfie_path']) ? $absen['second_selfie_path'] : '', (int)$absen['id'], ''),
             "second_latitude" => isset($absen['second_latitude']) ? $absen['second_latitude'] : null,
             "second_longitude" => isset($absen['second_longitude']) ? $absen['second_longitude'] : null,
             "second_location_name" => isset($absen['second_location_name']) ? $absen['second_location_name'] : null,
@@ -294,7 +308,9 @@ if ($absen) {
             "selfie_out_url" => null,
             "has_second_clock_in" => false,
             "second_clock_in" => null,
+            "jam_absen_kedua" => null,
             "second_selfie_url" => null,
+            "foto_absen_kedua" => null,
             "second_latitude" => null,
             "second_longitude" => null,
             "second_location_name" => null,
