@@ -120,6 +120,18 @@ try {
         ? (float)$normalized['days']
         : $leaveService->calculateDays($startDate, $endDate, $companyId);
 
+    $deductsQuota = LeaveCategoryService::deductsQuota($normalized['leave_category'], $companyId, $pdo);
+    if ($deductsQuota) {
+        $year = (int)date('Y', strtotime($startDate));
+        $balance = $leaveService->getBalance((int)$pemohonEmployeeId, $year, $companyId);
+        $remaining = isset($balance['remaining_days']) ? (float)$balance['remaining_days'] : 0.0;
+        if ($remaining < (float)$totalLeave) {
+            $sisaTxt = rtrim(rtrim(number_format($remaining, 1, ',', '.'), '0'), ',');
+            $ajuanTxt = rtrim(rtrim(number_format((float)$totalLeave, 1, ',', '.'), '0'), ',');
+            Json::error('Sisa kuota cuti tidak mencukupi (sisa ' . $sisaTxt . ' hari, diajukan ' . $ajuanTxt . ' hari)', 422);
+        }
+    }
+
     $columns = array('employee_id', 'type', 'leave_from', 'leave_to', 'total_leave', 'status', 'leader_user_id', 'created_at');
     $values = array((int)$pemohonEmployeeId, $judul, $startDate, $endDate, $totalLeave, 1, $leaderUserId, time());
     if ($companyId !== null) {
