@@ -51,6 +51,9 @@ function simpanLampiranUpload($file, $companyId)
     if ($size <= 0) {
         return array('ok' => false, 'message' => 'Lampiran tidak valid');
     }
+    if ($size > 100 * 1024 * 1024) {
+        return array('ok' => false, 'message' => 'Ukuran file melebihi batas (maksimal 100 MB)');
+    }
 
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
     $mimeMap = array(
@@ -58,14 +61,19 @@ function simpanLampiranUpload($file, $companyId)
         'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'xls' => 'application/vnd.ms-excel',
         'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'ppt' => 'application/vnd.ms-powerpoint',
+        'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
-        'webp' => 'image/webp', 'gif' => 'image/gif', 'txt' => 'text/plain',
-        'csv' => 'text/csv', 'mp4' => 'video/mp4', 'mov' => 'video/quicktime',
-        'webm' => 'video/webm', 'mkv' => 'video/x-matroska', 'zip' => 'application/zip',
+        'webp' => 'image/webp', 'gif' => 'image/gif', 'bmp' => 'image/bmp',
+        'heic' => 'image/heic', 'txt' => 'text/plain', 'csv' => 'text/csv',
+        'rtf' => 'application/rtf', 'json' => 'application/json', 'xml' => 'application/xml',
+        'mp4' => 'video/mp4', 'm4v' => 'video/x-m4v', 'mov' => 'video/quicktime',
+        'webm' => 'video/webm', 'mkv' => 'video/x-matroska',
+        'avi' => 'video/x-msvideo', '3gp' => 'video/3gpp',
+        'zip' => 'application/zip', 'rar' => 'application/vnd.rar',
+        '7z' => 'application/x-7z-compressed',
     );
-    if ($ext === '' || !isset($mimeMap[$ext])) {
-        return array('ok' => false, 'message' => 'Jenis file lampiran tidak didukung (jpg, jpeg, png, webp, pdf, doc, docx, xls, xlsx, txt, zip)');
-    }
+    $mime = isset($mimeMap[$ext]) ? $mimeMap[$ext] : 'application/octet-stream';
 
     $baseDir = realpath(__DIR__ . '/../../');
     if ($baseDir === false) $baseDir = dirname(dirname(__DIR__));
@@ -102,9 +110,9 @@ function simpanLampiranUpload($file, $companyId)
             return array('ok' => false, 'message' => 'Gagal membaca lampiran');
         }
         $value = json_encode(array(
-            'dataUrl' => 'data:' . $mimeMap[$ext] . ';base64,' . base64_encode($data),
+            'dataUrl' => 'data:' . $mime . ';base64,' . base64_encode($data),
             'namaFile' => $original,
-            'mime' => $mimeMap[$ext],
+            'mime' => $mime,
         ));
         return array('ok' => true, 'value' => $value);
     }
@@ -114,7 +122,7 @@ function simpanLampiranUpload($file, $companyId)
         'url' => '../../' . $pathRelatif,
         'path' => $pathRelatif,
         'namaFile' => $original,
-        'mime' => $mimeMap[$ext],
+        'mime' => $mime,
     ));
     return array('ok' => true, 'value' => $value);
 }
@@ -180,6 +188,7 @@ try {
         }
     }
 
+    $attachments = hrisDedupAttachmentValues($attachments);
     if (count($attachments) === 1) {
         $attachment = $attachments[0];
     } elseif (count($attachments) > 1) {
@@ -599,6 +608,21 @@ function romanMonth($month)
         7 => 'VII', 8 => 'VIII', 9 => 'IX', 10 => 'X', 11 => 'XI', 12 => 'XII'
     );
     return isset($roman[(int)$month]) ? $roman[(int)$month] : 'I';
+}
+
+function hrisDedupAttachmentValues(array $values)
+{
+    $seen = array();
+    $out = array();
+    foreach ($values as $value) {
+        $key = md5((string)$value);
+        if (isset($seen[$key])) {
+            continue;
+        }
+        $seen[$key] = true;
+        $out[] = $value;
+    }
+    return $out;
 }
 
 /**
