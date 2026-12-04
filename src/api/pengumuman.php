@@ -159,12 +159,20 @@ try {
                 $normalized = array();
                 foreach ($items as $item) {
                     if (!is_array($item)) continue;
-                    $item['has_attachment'] = true;
+                    if (isset($item['dataUrl']) && is_string($item['dataUrl'])
+                        && strlen($item['dataUrl']) > 64 * 1024) {
+                        unset($item['dataUrl']);
+                        $item['preview_unavailable'] = true;
+                    }
                     $normalized[] = $item;
                 }
-                $row['attachment'] = json_encode($isList ? $normalized : (isset($normalized[0]) ? $normalized[0] : null));
+                $row['attachment'] = json_encode(
+                    $isList ? $normalized : (isset($normalized[0]) ? $normalized[0] : null),
+                    JSON_UNESCAPED_UNICODE
+                );
                 $row['has_attachment'] = count($normalized) > 0;
             } else {
+                $row['attachment'] = null;
                 $row['has_attachment'] = true;
             }
         }
@@ -197,7 +205,7 @@ try {
     echo json_encode(array(
         'success' => false,
         'status' => 'error',
-        'message' => 'Gagal memuat pengumuman: ' . $e->getMessage()
+        'message' => 'Gagal memuat pengumuman. Silakan coba lagi.'
     ));
     exit;
 }
