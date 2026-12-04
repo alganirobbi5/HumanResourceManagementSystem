@@ -164,6 +164,7 @@ class DBConnection
             try {
                 $dsn = 'mysql:host=' . $this->host . ';port=' . $this->port . ';dbname=' . $this->dbName . ';charset=utf8mb4';
                 $this->conn = new PDO($dsn, $this->user, $this->password, array(
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_TIMEOUT => 5,
                 ));
             } catch (Exception $e) {

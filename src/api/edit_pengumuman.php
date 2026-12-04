@@ -35,6 +35,9 @@ function simpanLampiranUpload($file, $companyId)
     $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
     $err = isset($file['error']) ? (int)$file['error'] : UPLOAD_ERR_NO_FILE;
     if ($err === UPLOAD_ERR_NO_FILE) return null;
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        return array('ok' => false, 'message' => 'Ukuran file melebihi batas server');
+    }
     if ($err !== UPLOAD_ERR_OK || $tmp === '' || !is_uploaded_file($tmp)) {
         return array('ok' => false, 'message' => 'Gagal mengunggah lampiran');
     }
@@ -182,11 +185,6 @@ try {
             $exists = $rowCol !== false;
             if (!$exists && $colName === 'target_type') {
                 $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
-            } elseif ($exists && $colName === 'target_type') {
-                $typeStr = isset($rowCol['Type']) ? strtolower((string)$rowCol['Type']) : '';
-                if (strpos($typeStr, 'varchar(20)') !== false || strpos($typeStr, 'enum(') !== false) {
-                    $pdo->exec("ALTER TABLE notices MODIFY COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
-                }
             }
             if (!$exists && $colName === 'target_filter_summary') {
                 $pdo->exec("ALTER TABLE notices ADD COLUMN target_filter_summary TEXT NULL");
@@ -322,11 +320,10 @@ try {
         }
 
         $attachmentProvided = array_key_exists('attachment', $data) || array_key_exists('attachments', $data);
-        if (empty($attachments) && $attachmentProvided) {
+        $attachmentsLama = array();
+        if ($attachmentProvided) {
             $rawAtt = array_key_exists('attachments', $data) ? $data['attachments'] : $data['attachment'];
-            if ($rawAtt === null || $rawAtt === '' || $rawAtt === '[]') {
-                $attachments = array();
-            } else {
+            if ($rawAtt !== null && $rawAtt !== '' && $rawAtt !== '[]') {
                 $items = array();
                 if (is_array($rawAtt)) {
                     $items = $rawAtt;
@@ -344,24 +341,18 @@ try {
                     $val = is_string($it) ? $it : json_encode($it);
                     $check = validateAttachment($val);
                     if (!$check['ok']) Json::error($check['message'], 422);
-                    $attachments[] = $check['value'];
+                    $attachmentsLama[] = $check['value'];
                 }
             }
+        }
+        $attachments = array_merge($attachmentsLama, $attachments);
+        if ($attachmentProvided || !empty($attachments)) {
             $lampiranBaru = count($attachments) === 1
                 ? $attachments[0]
                 : (count($attachments) > 1 ? json_encode(array_map(function ($v) {
                     $d = json_decode($v, true);
                     return is_array($d) ? $d : $v;
                 }, $attachments)) : '');
-            $sets[] = 'attachment = ?';
-            $updateParams[] = $lampiranBaru;
-        } elseif (!empty($attachments)) {
-            $lampiranBaru = count($attachments) === 1
-                ? $attachments[0]
-                : json_encode(array_map(function ($v) {
-                    $d = json_decode($v, true);
-                    return is_array($d) ? $d : $v;
-                }, $attachments));
             $sets[] = 'attachment = ?';
             $updateParams[] = $lampiranBaru;
         }
@@ -418,7 +409,7 @@ try {
     echo json_encode([
         "success" => false,
         "status" => "error",
-        "message" => "Gagal memperbarui pengumuman: " . $e->getMessage()
+        "message" => "Gagal memperbarui pengumuman. Silakan coba lagi."
     ]);
     exit;
 }
@@ -449,11 +440,6 @@ function validateAttachment($value)
     $payload = preg_replace('/\s+/', '', substr($dataUrl, $pos + 8));
     if ($payload === '' || !preg_match('/^[A-Za-z0-9+\/=]+$/', $payload)) {
         return array('ok' => false, 'message' => 'Format lampiran tidak didukung');
-    }
-
-    $bytes = base64_decode($payload, true);
-    if ($bytes === false) {
-        return array('ok' => false, 'message' => 'Isi lampiran tidak valid');
     }
 
     return array('ok' => true, 'value' => $raw);

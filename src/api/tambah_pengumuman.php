@@ -351,11 +351,6 @@ try {
         if (!$hasTarget) {
             $pdo->exec("ALTER TABLE notices ADD COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
             $hasTarget = true;
-        } else {
-            $typeStr = isset($rowCol['Type']) ? strtolower((string)$rowCol['Type']) : '';
-            if (strpos($typeStr, 'varchar(20)') !== false || strpos($typeStr, "enum(") !== false) {
-                $pdo->exec("ALTER TABLE notices MODIFY COLUMN target_type VARCHAR(30) NOT NULL DEFAULT 'all'");
-            }
         }
     } catch (PDOException $e) {
         $hasTarget = false;
@@ -471,25 +466,30 @@ try {
     try {
         require_once __DIR__ . '/../service/NotificationService.php';
         $service = new NotificationService();
+        $notifMessage = mb_substr($title . ' - ' . $message, 0, 500);
         if ($targetType === 'all') {
             $service->notifyEmployeesByCompany(
-                (int)$companyId,
+                $companyId,
                 'Pengumuman Baru',
-                $title . ' - ' . $message,
+                $notifMessage,
                 'announcement',
                 'notice',
                 $noticeId
             );
         } elseif ($targetType === 'division') {
-            $stmtRecipients = $pdo->prepare(
+            $recipientSql =
                 'SELECT DISTINCT u.id
                  FROM users u
                  JOIN employees e ON e.id = u.employee_id
                  LEFT JOIN departments d ON d.id = e.department_id
-                 WHERE u.is_active = 1 AND u.company_id = ?
-                   AND (d.division_id = ? OR e.division_id = ?)'
-            );
-            $stmtRecipients->execute(array((int)$companyId, $targetDivisionId, $targetDivisionId));
+                 WHERE u.is_active = 1 AND (d.division_id = ? OR e.division_id = ?)';
+            $recipientParams = array($targetDivisionId, $targetDivisionId);
+            if ($companyId !== null) {
+                $recipientSql .= ' AND u.company_id = ?';
+                $recipientParams[] = (int)$companyId;
+            }
+            $stmtRecipients = $pdo->prepare($recipientSql);
+            $stmtRecipients->execute($recipientParams);
             $recipientUserIds = array();
             foreach ($stmtRecipients->fetchAll(PDO::FETCH_ASSOC) as $recipientRow) {
                 $rid = (int)$recipientRow['id'];
@@ -500,21 +500,25 @@ try {
             $service->notifyUsers(
                 $recipientUserIds,
                 'Pengumuman Baru',
-                $title . ' - ' . $message,
+                $notifMessage,
                 'announcement',
                 'notice',
                 $noticeId,
-                (int)$companyId
+                $companyId
             );
         } else {
             $recipientUserIds = array();
-            if (!empty($recipientEmployeeIds) && $companyId !== null) {
+            if (!empty($recipientEmployeeIds)) {
                 $employeeIdsSql = implode(',', array_fill(0, count($recipientEmployeeIds), '?'));
-                $stmtRecipients = $pdo->prepare(
-                    'SELECT u.id FROM users u
-                     WHERE u.employee_id IN (' . $employeeIdsSql . ') AND u.is_active = 1 AND u.company_id = ?'
-                );
-                $stmtRecipients->execute(array_merge($recipientEmployeeIds, array((int)$companyId)));
+                $recipientSql = 'SELECT u.id FROM users u
+                     WHERE u.employee_id IN (' . $employeeIdsSql . ') AND u.is_active = 1';
+                $recipientParams = $recipientEmployeeIds;
+                if ($companyId !== null) {
+                    $recipientSql .= ' AND u.company_id = ?';
+                    $recipientParams[] = (int)$companyId;
+                }
+                $stmtRecipients = $pdo->prepare($recipientSql);
+                $stmtRecipients->execute($recipientParams);
                 foreach ($stmtRecipients->fetchAll(PDO::FETCH_ASSOC) as $recipientRow) {
                     $recipientUserIds[] = (int)$recipientRow['id'];
                 }
@@ -528,11 +532,11 @@ try {
             $service->notifyUsers(
                 $uniqueRecipientIds,
                 'Pengumuman Baru',
-                $title . ' - ' . $message,
+                $notifMessage,
                 'announcement',
                 'notice',
                 $noticeId,
-                (int)$companyId
+                $companyId
             );
         }
     } catch (Throwable $e) {
@@ -556,7 +560,7 @@ try {
     echo json_encode([
         "success" => false,
         "status" => "error",
-        "message" => "Gagal membuat pengumuman: " . $e->getMessage()
+        "message" => "Gagal membuat pengumuman. Silakan coba lagi."
     ]);
     exit;
 }
@@ -623,11 +627,6 @@ function validateAttachment($value)
     $payload = preg_replace('/\s+/', '', substr($dataUrl, $pos + 8));
     if ($payload === '' || !preg_match('/^[A-Za-z0-9+\/=]+$/', $payload)) {
         return array('ok' => false, 'message' => 'Format lampiran tidak didukung');
-    }
-
-    $bytes = base64_decode($payload, true);
-    if ($bytes === false) {
-        return array('ok' => false, 'message' => 'Isi lampiran tidak valid');
     }
 
     return array('ok' => true, 'value' => $raw);
