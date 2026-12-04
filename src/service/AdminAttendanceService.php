@@ -113,6 +113,9 @@ class AdminAttendanceService
                 throw new RuntimeException('Anda sudah melakukan absen masuk hari ini');
             }
 
+            $schedule = AttendanceService::getScheduledStartForCompany($companyId, $this->db->getPdo());
+            $punct = AttendanceService::evaluateAttendancePunctuality($now->format('Y-m-d H:i:s'), $schedule['scheduled_start_time'], $schedule['tolerance_minutes']);
+
             $columns = array('admin_id', 'tanggal', 'waktu_masuk', 'latitude_masuk', 'longitude_masuk',
                 'created_at', 'updated_at');
             $values = array(
@@ -132,10 +135,14 @@ class AdminAttendanceService
                 $columns[] = 'selfie_masuk_mime';
                 $values[] = $selfieData['mime_type'];
             }
-            if ($companyId !== null) {
+            if ($companyId !== null && $this->hasColumn('company_id')) {
                 $columns[] = 'company_id';
                 $values[] = (int)$companyId;
             }
+            if ($this->hasColumn('is_late')) { $columns[] = 'is_late'; $values[] = $punct['is_late'] ? 1 : 0; }
+            if ($this->hasColumn('late_minutes')) { $columns[] = 'late_minutes'; $values[] = (int)$punct['late_minutes']; }
+            if ($this->hasColumn('punctuality_status')) { $columns[] = 'punctuality_status'; $values[] = $punct['punctuality_status']; }
+            if ($this->hasColumn('scheduled_start_time')) { $columns[] = 'scheduled_start_time'; $values[] = $punct['scheduled_start_time'] . ':00'; }
             $this->db->run(
                 'INSERT INTO admin_attendances (' . implode(', ', $columns) . ') VALUES (' .
                 implode(', ', array_fill(0, count($values), '?')) . ')',

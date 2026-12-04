@@ -75,22 +75,26 @@ class AttendanceService
                 continue;
             }
             $columns = self::tableColumns($table, $pdo);
+            $extraColumns = array(
+                'is_late' => 'TINYINT(1) NOT NULL DEFAULT 0',
+                'late_minutes' => 'INT NOT NULL DEFAULT 0',
+                'punctuality_status' => 'VARCHAR(20) NOT NULL DEFAULT ""',
+                'scheduled_start_time' => 'TIME NULL',
+            );
             if ($table === AttendanceSchema::EMPLOYEE_TABLE) {
-                $extraColumns = array(
-                    'shift_id' => 'INT NOT NULL DEFAULT 0',
-                    'location_id' => 'INT NOT NULL DEFAULT 0',
-                    'notes' => 'VARCHAR(500) NOT NULL DEFAULT ""',
-                );
-                foreach ($extraColumns as $column => $definition) {
-                    if (isset($columns[$column])) {
-                        continue;
-                    }
-                    try {
-                        $pdo->exec('ALTER TABLE `' . $table . '` ADD COLUMN `' . $column . '` ' . $definition);
-                        $columns[$column] = array('Type' => $definition, 'Null' => 'NO', 'Default' => '0', 'Extra' => '');
-                    } catch (Throwable $e) {
-                        error_log('[AttendanceService] add ' . $table . '.' . $column . ': ' . $e->getMessage());
-                    }
+                $extraColumns['shift_id'] = 'INT NOT NULL DEFAULT 0';
+                $extraColumns['location_id'] = 'INT NOT NULL DEFAULT 0';
+                $extraColumns['notes'] = 'VARCHAR(500) NOT NULL DEFAULT ""';
+            }
+            foreach ($extraColumns as $column => $definition) {
+                if (isset($columns[$column])) {
+                    continue;
+                }
+                try {
+                    $pdo->exec('ALTER TABLE `' . $table . '` ADD COLUMN `' . $column . '` ' . $definition);
+                    $columns[$column] = array('Type' => $definition, 'Null' => 'NO', 'Default' => '0', 'Extra' => '');
+                } catch (Throwable $e) {
+                    error_log('[AttendanceService] add ' . $table . '.' . $column . ': ' . $e->getMessage());
                 }
             }
             foreach ($columns as $name => $column) {
@@ -120,6 +124,63 @@ class AttendanceService
         }
         require_once __DIR__ . '/../common/AttendanceSchema.php';
         AttendanceSchema::ensureSecondColumns(AttendanceSchema::EMPLOYEE_TABLE, $pdo);
+    }
+
+    public static function getScheduledStartForCompany($companyId = null, PDO $pdo = null)
+    {
+        $pdo = $pdo ?: DBConnection::pdo();
+        $scheduled = '08:00';
+        $tolerance = 0;
+        try {
+            $tables = $pdo->query("SHOW TABLES LIKE 'pengaturan_jam'");
+            if ($tables && $tables->fetchColumn()) {
+                $cols = self::tableColumns('pengaturan_jam', $pdo);
+                $select = array('jam_masuk');
+                foreach (array('late_tolerance_minutes', 'toleransi_terlambat', 'late_tolerance') as $k) {
+                    if (isset($cols[$k])) { $select[] = '`' . $k . '` AS tol_col'; break; }
+                }
+                $sql = 'SELECT ' . implode(', ', $select) . ' FROM pengaturan_jam';
+                $params = array();
+                if ($companyId !== null && isset($cols['company_id'])) { $sql .= ' WHERE company_id = ?'; $params[] = (int)$companyId; }
+                $sql .= ' ORDER BY id LIMIT 1';
+                $stmt = $pdo->prepare($sql);
+                $stmt->execute($params);
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
+                if ($row && !empty($row['jam_masuk'])) {
+                    $scheduled = substr((string)$row['jam_masuk'], 0, 5);
+                }
+                if ($row && isset($row['tol_col']) && $row['tol_col'] !== '') {
+                    $tolerance = max(0, (int)$row['tol_col']);
+                }
+            }
+        } catch (Throwable $e) { }
+        return array('scheduled_start_time' => $scheduled, 'tolerance_minutes' => $tolerance);
+    }
+
+    public static function evaluateAttendancePunctuality($clockInDateTime, $scheduledStartTime, $toleranceMinutes = 0)
+    {
+        $tz = new DateTimeZone(Config::TIMEZONE);
+        $scheduledStartTime = trim((string)$scheduledStartTime);
+        if (!preg_match('/^\d{2}:\d{2}/', $scheduledStartTime)) $scheduledStartTime = '08:00';
+        $scheduledStartTime = substr($scheduledStartTime, 0, 5);
+        $toleranceMinutes = max(0, (int)$toleranceMinutes);
+        $clockIn = trim((string)$clockInDateTime);
+        if ($clockIn === '' || $clockIn === '00:00:00') {
+            return array('is_late' => false, 'late_minutes' => 0, 'punctuality_status' => 'Tepat Waktu', 'status_ketepatan' => 'Tepat Waktu', 'scheduled_start_time' => $scheduledStartTime, 'jam_masuk_kantor' => $scheduledStartTime);
+        }
+        try {
+            $clockDt = preg_match('/^\d{4}-\d{2}-\d{2}[ T]/', $clockIn)
+                ? new DateTimeImmutable($clockIn, $tz)
+                : new DateTimeImmutable(Config::companyToday() . ' ' . substr($clockIn, 0, 8), $tz);
+        } catch (Throwable $e) {
+            return array('is_late' => false, 'late_minutes' => 0, 'punctuality_status' => 'Tepat Waktu', 'status_ketepatan' => 'Tepat Waktu', 'scheduled_start_time' => $scheduledStartTime, 'jam_masuk_kantor' => $scheduledStartTime);
+        }
+        $scheduledDt = new DateTimeImmutable($clockDt->format('Y-m-d') . ' ' . $scheduledStartTime . ':00', $tz);
+        if ($toleranceMinutes > 0) $scheduledDt = $scheduledDt->modify('+' . $toleranceMinutes . ' minutes');
+        $isLate = $clockDt->getTimestamp() > $scheduledDt->getTimestamp();
+        $lateMinutes = $isLate ? max(1, (int)floor(($clockDt->getTimestamp() - $scheduledDt->getTimestamp()) / 60)) : 0;
+        $status = $isLate ? 'Terlambat' : 'Tepat Waktu';
+        return array('is_late' => $isLate, 'late_minutes' => $lateMinutes, 'punctuality_status' => $status, 'status_ketepatan' => $status, 'scheduled_start_time' => $scheduledStartTime, 'jam_masuk_kantor' => $scheduledStartTime);
     }
 
     public static function isPrivileged(array $user)
@@ -662,28 +723,25 @@ class AttendanceService
             }
         }
 
-        $columns = 'employee_id, `date`, clock_in, latitude, longitude, gps_accuracy,
-                    status, request_id, created_at, modified_at';
-        $values = array(
-            (int)$employeeId,
-            $today,
-            $now->format('H:i:s'),
-            $latitude,
-            $longitude,
+        $schedule = self::getScheduledStartForCompany($companyId, $this->db->getPdo());
+        $punct = self::evaluateAttendancePunctuality($now->format('Y-m-d H:i:s'), $schedule['scheduled_start_time'], $schedule['tolerance_minutes']);
+        $attCols = self::tableColumns('attendances', $this->db->getPdo());
+
+        $insertCols = array('employee_id', '`date`', 'clock_in', 'latitude', 'longitude', 'gps_accuracy', 'status', 'request_id', 'created_at', 'modified_at');
+        $insertVals = array(
+            (int)$employeeId, $today, $now->format('H:i:s'), $latitude, $longitude,
             $gpsAccuracy !== null && $gpsAccuracy !== '' ? (float)$gpsAccuracy : null,
-            'recorded',
-            $requestId,
-            $now->format('Y-m-d H:i:s'),
-            $now->format('Y-m-d H:i:s')
+            'recorded', $requestId, $now->format('Y-m-d H:i:s'), $now->format('Y-m-d H:i:s')
         );
-        if ($companyId !== null) {
-            $columns .= ', company_id';
-            $values[] = (int)$companyId;
-        }
+        if ($companyId !== null && isset($attCols['company_id'])) { $insertCols[] = 'company_id'; $insertVals[] = (int)$companyId; }
+        if (isset($attCols['is_late'])) { $insertCols[] = 'is_late'; $insertVals[] = $punct['is_late'] ? 1 : 0; }
+        if (isset($attCols['late_minutes'])) { $insertCols[] = 'late_minutes'; $insertVals[] = (int)$punct['late_minutes']; }
+        if (isset($attCols['punctuality_status'])) { $insertCols[] = 'punctuality_status'; $insertVals[] = $punct['punctuality_status']; }
+        if (isset($attCols['scheduled_start_time'])) { $insertCols[] = 'scheduled_start_time'; $insertVals[] = $punct['scheduled_start_time'] . ':00'; }
+
         $id = $this->db->insert(
-            'INSERT INTO attendances (' . $columns . ') VALUES (' .
-            implode(', ', array_fill(0, count($values), '?')) . ')',
-            $values
+            'INSERT INTO attendances (' . implode(', ', $insertCols) . ') VALUES (' . implode(', ', array_fill(0, count($insertVals), '?')) . ')',
+            $insertVals
         );
 
         return $this->find($id, $companyId);

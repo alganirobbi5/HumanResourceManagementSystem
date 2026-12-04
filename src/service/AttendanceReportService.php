@@ -123,10 +123,12 @@ class AttendanceReportService
 
     private function employeeRows($companyId = null)
     {
-        $jamMasukKerja = $this->jamMasukKerja($companyId);
+        $schedule = AttendanceService::getScheduledStartForCompany($companyId, $this->pdo);
+        $jamMasukKerja = $schedule['scheduled_start_time'];
+        $tolerance = (int)$schedule['tolerance_minutes'];
         $columns = array('a.id', 'a.employee_id', 'a.date', 'a.clock_in', 'a.clock_out',
             'a.total_work', 'a.status', 'a.latitude', 'a.longitude');
-        foreach (array('gps_accuracy', 'selfie_path', 'selfie_out_path') as $column) {
+        foreach (array('gps_accuracy', 'selfie_path', 'selfie_out_path', 'is_late', 'late_minutes', 'punctuality_status', 'scheduled_start_time') as $column) {
             if ($this->hasColumn('attendances', $column)) {
                 $columns[] = 'a.' . $column;
             }
@@ -185,6 +187,12 @@ class AttendanceReportService
             if ($nama === '') {
                 $nama = (string)($row['username'] ?: $row['employee_nik'] ?: '-');
             }
+            $clockInRaw = isset($row['clock_in']) ? $row['clock_in'] : null;
+            $clockInEval = $clockInRaw;
+            if ($clockInEval && strpos((string)$clockInEval, '-') === false) {
+                $clockInEval = (string)$row['date'] . ' ' . substr((string)$clockInEval, 0, 8);
+            }
+            $punct = AttendanceService::evaluateAttendancePunctuality($clockInEval, $jamMasukKerja, $tolerance);
             $result[] = array(
                 'id' => (int)$row['id'],
                 'record_type' => 'employee',
@@ -209,9 +217,14 @@ class AttendanceReportService
                 'jam_pulang' => $row['clock_out'],
                 'total_work' => $row['total_work'],
                 'status' => (string)$row['status'] !== '' ? (string)$row['status'] : 'recorded',
-                'terlambat' => ($jamMasukKerja !== null && !empty($row['clock_in'])
-                    && substr((string)$row['clock_in'], 0, 5) > $jamMasukKerja),
-                'jam_masuk_kerja' => $jamMasukKerja,
+                'is_late' => (bool)$punct['is_late'],
+                'late_minutes' => (int)$punct['late_minutes'],
+                'punctuality_status' => $punct['punctuality_status'],
+                'status_ketepatan' => $punct['status_ketepatan'],
+                'scheduled_start_time' => $punct['scheduled_start_time'],
+                'jam_masuk_kantor' => $punct['jam_masuk_kantor'],
+                'terlambat' => (bool)$punct['is_late'],
+                'jam_masuk_kerja' => $punct['scheduled_start_time'],
                 'latitude' => $row['latitude'],
                 'longitude' => $row['longitude'],
                 'out_latitude' => isset($row['out_latitude']) ? $row['out_latitude'] : null,
@@ -253,9 +266,17 @@ class AttendanceReportService
         if (!$this->hasTable('admin_attendances')) {
             return array();
         }
+        $schedule = AttendanceService::getScheduledStartForCompany($companyId, $this->pdo);
+        $jamMasukKerja = $schedule['scheduled_start_time'];
+        $tolerance = (int)$schedule['tolerance_minutes'];
         $columns = array('aa.id', 'aa.admin_id', 'aa.tanggal', 'aa.waktu_masuk', 'aa.waktu_pulang',
             'aa.latitude_masuk', 'aa.longitude_masuk', 'aa.latitude_pulang', 'aa.longitude_pulang',
             'aa.selfie_masuk', 'aa.selfie_pulang');
+        foreach (array('is_late', 'late_minutes', 'punctuality_status', 'scheduled_start_time') as $column) {
+            if ($this->hasColumn('admin_attendances', $column)) {
+                $columns[] = 'aa.' . $column;
+            }
+        }
         foreach (array_keys(AttendanceSchema::secondColumnDefinitions()) as $column) {
             if ($this->hasColumn('admin_attendances', $column)) {
                 $columns[] = 'aa.' . $column;
@@ -293,6 +314,12 @@ class AttendanceReportService
             if ($nama === '') {
                 $nama = 'HR / Admin';
             }
+            $clockInRaw = isset($row['waktu_masuk']) ? $row['waktu_masuk'] : null;
+            $clockInEval = $clockInRaw;
+            if ($clockInEval && strpos((string)$clockInEval, '-') === false) {
+                $clockInEval = (string)$row['tanggal'] . ' ' . substr((string)$clockInEval, 0, 8);
+            }
+            $punct = AttendanceService::evaluateAttendancePunctuality($clockInEval, $jamMasukKerja, $tolerance);
             $result[] = array(
                 'id' => (int)$row['id'],
                 'record_type' => 'admin',
@@ -317,6 +344,14 @@ class AttendanceReportService
                 'jam_pulang' => $row['waktu_pulang'],
                 'total_work' => null,
                 'status' => 'recorded',
+                'is_late' => (bool)$punct['is_late'],
+                'late_minutes' => (int)$punct['late_minutes'],
+                'punctuality_status' => $punct['punctuality_status'],
+                'status_ketepatan' => $punct['status_ketepatan'],
+                'scheduled_start_time' => $punct['scheduled_start_time'],
+                'jam_masuk_kantor' => $punct['jam_masuk_kantor'],
+                'terlambat' => (bool)$punct['is_late'],
+                'jam_masuk_kerja' => $punct['scheduled_start_time'],
                 'latitude' => $row['latitude_masuk'],
                 'longitude' => $row['longitude_masuk'],
                 'out_latitude' => $row['latitude_pulang'],
@@ -383,23 +418,25 @@ class AttendanceReportService
         return $nearest && !empty($nearest['nama_lokasi']) ? (string)$nearest['nama_lokasi'] : null;
     }
 
-    private function normalizeHistoryStatus(array $row, $jamMasukKerja)
+    private function normalizeHistoryStatus(array $row, $jamMasukKerja, $toleranceMinutes = 0)
     {
         $raw = strtolower(trim((string)(isset($row['raw_status']) ? $row['raw_status'] : '')));
         if ($raw === 'alpa') {
             return 'alpha';
         }
-        if (in_array($raw, array('hadir', 'terlambat', 'izin', 'cuti', 'alpha'), true)) {
+        if (in_array($raw, array('izin', 'cuti', 'alpha'), true)) {
             return $raw;
         }
-        $clockIn = trim((string)$row['clock_in']);
+        $clockIn = trim((string)(isset($row['clock_in']) ? $row['clock_in'] : ''));
         if ($clockIn === '' || $clockIn === '00:00:00') {
             return 'alpha';
         }
-        if ($jamMasukKerja !== null && substr($clockIn, 0, 5) > $jamMasukKerja) {
-            return 'terlambat';
+        $clockEval = $clockIn;
+        if (strpos($clockEval, '-') === false && !empty($row['date'])) {
+            $clockEval = (string)$row['date'] . ' ' . substr($clockIn, 0, 8);
         }
-        return 'hadir';
+        $punct = AttendanceService::evaluateAttendancePunctuality($clockEval, $jamMasukKerja ?: '08:00', (int)$toleranceMinutes);
+        return $punct['is_late'] ? 'terlambat' : 'hadir';
     }
 
     public function history(array $filters = array())
@@ -479,14 +516,16 @@ class AttendanceReportService
         $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $jamMasukKerja = $this->jamMasukKerja($companyId);
+        $schedule = AttendanceService::getScheduledStartForCompany($companyId, $this->pdo);
+        $jamMasukKerja = $schedule['scheduled_start_time'];
+        $tolerance = (int)$schedule['tolerance_minutes'];
         $locations = $this->officeLocations($companyId);
         $statusFilter = isset($filters['status']) ? strtolower(trim((string)$filters['status'])) : '';
         $allowedStatus = array('hadir', 'terlambat', 'izin', 'cuti', 'alpha');
 
         $result = array();
         foreach ($rows as $row) {
-            $status = $this->normalizeHistoryStatus($row, $jamMasukKerja);
+            $status = $this->normalizeHistoryStatus($row, $jamMasukKerja, $tolerance);
             if (in_array($statusFilter, $allowedStatus, true) && $status !== $statusFilter) {
                 continue;
             }
@@ -500,6 +539,12 @@ class AttendanceReportService
             }
             $clockOut = AttendanceService::normalizedTime(isset($row['clock_out']) ? $row['clock_out'] : null);
             $workDuration = $row['work_duration'] !== null ? (float)$row['work_duration'] : null;
+            $clockInRaw = isset($row['clock_in']) ? $row['clock_in'] : null;
+            $clockEval = $clockInRaw;
+            if ($clockEval && strpos((string)$clockEval, '-') === false && !empty($row['date'])) {
+                $clockEval = (string)$row['date'] . ' ' . substr((string)$clockEval, 0, 8);
+            }
+            $punct = AttendanceService::evaluateAttendancePunctuality($clockEval, $jamMasukKerja, $tolerance);
             $result[] = array(
                 'id' => (int)$row['id'],
                 'employee_id' => $row['employee_id'] !== null ? (int)$row['employee_id'] : null,
@@ -511,6 +556,14 @@ class AttendanceReportService
                 'clock_out' => $clockOut !== null ? $clockOut : '-',
                 'work_duration' => ($clockOut !== null && $workDuration !== null) ? $workDuration : '-',
                 'status' => $status,
+                'is_late' => (bool)$punct['is_late'],
+                'late_minutes' => (int)$punct['late_minutes'],
+                'punctuality_status' => $punct['punctuality_status'],
+                'status_ketepatan' => $punct['status_ketepatan'],
+                'scheduled_start_time' => $punct['scheduled_start_time'],
+                'jam_masuk_kantor' => $punct['jam_masuk_kantor'],
+                'terlambat' => (bool)$punct['is_late'],
+                'jam_masuk_kerja' => $punct['scheduled_start_time'],
                 'location_name' => $this->resolveHistoryLocationName($row, $locations),
                 'has_second_clock_in' => (!empty($row['second_clock_in']) || !empty($row['second_selfie_path'])),
                 'second_clock_in' => $this->secondClockInFullWib(

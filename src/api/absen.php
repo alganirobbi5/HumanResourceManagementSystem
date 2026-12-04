@@ -102,6 +102,9 @@ if ($stmtCek->fetch()) {
     Json::error('Anda sudah melakukan absen hari ini.', 400);
 }
 
+$schedule = AttendanceService::getScheduledStartForCompany($companyId, $pdo);
+$punct = AttendanceService::evaluateAttendancePunctuality($tanggal . ' ' . $waktu_sekarang, $schedule['scheduled_start_time'], $schedule['tolerance_minutes']);
+
 $columns = array(
     'employee_id', 'date', 'clock_in', 'clock_out', 'total_work',
     'status', 'latitude', 'longitude',
@@ -130,6 +133,10 @@ $optional = array(
     'gps_accuracy' => $gpsAccuracy > 0 ? $gpsAccuracy : null,
     'selfie_path' => $selfie ? $selfie['path'] : null,
     'selfie_mime_type' => $selfie ? $selfie['mime_type'] : null,
+    'is_late' => $punct['is_late'] ? 1 : 0,
+    'late_minutes' => (int)$punct['late_minutes'],
+    'punctuality_status' => $punct['punctuality_status'],
+    'scheduled_start_time' => $punct['scheduled_start_time'] . ':00',
 );
 foreach ($optional as $column => $value) {
     if ($value === null) {
