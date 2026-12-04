@@ -116,7 +116,19 @@ class LeaveLeaderService
     {
         // Ekspresi identik untuk Daftar SLT HR, Tabel SLT, dan Pilih SLT.
         $leader = $leaderAlias !== null ? $leaderAlias : 'll';
-        return 'COALESCE(NULLIF(' . $leader . '.jabatan, ""), NULLIF(' . $empAlias . '.jabatan, ""), NULLIF(' . $empAlias . '.position, ""), "")';
+        $parts = array();
+        if ($this->hasColumn('leave_leaders', 'jabatan')) {
+            $parts[] = 'NULLIF(' . $leader . '.jabatan, "")';
+        }
+        foreach (array('jabatan', 'position', 'position_name') as $col) {
+            if ($this->hasColumn('employees', $col)) {
+                $parts[] = 'NULLIF(' . $empAlias . '.' . $col . ', "")';
+            }
+        }
+        if (!$parts) {
+            return "''";
+        }
+        return 'COALESCE(' . implode(', ', $parts) . ', "")';
     }
 
     public function listLeaders($companyId = null)
