@@ -9,3 +9,9 @@
     php_value memory_limit 256M
     php_value max_input_vars 5000
 </IfModule>
+
+<IfModule mod_headers.c>
+    <FilesMatch "\.(mp4|m4v|webm|mov|ogv|ogg|jpg|jpeg|png|gif|webp|pdf)$">
+        Header set Access-Control-Allow-Origin "*"
+    </FilesMatch>
+</IfModule>
