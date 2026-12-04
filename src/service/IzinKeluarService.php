@@ -305,18 +305,20 @@ class IzinKeluarService
             throw new InvalidArgumentException('Keputusan harus approved atau rejected', 422);
         }
         $leaderUserId = (int)$leaderUserId;
-        if (!$this->leaders->canApprove($leaderUserId, $companyId)) {
-            throw new RuntimeException('Anda tidak memiliki izin menyetujui izin keluar', 403);
-        }
-        $isHrUser = false;
+        $roleStmt = null;
         try {
             $roleStmt = $this->pdo->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
             $roleStmt->execute(array($leaderUserId));
-            $isHrUser = in_array(strtolower(trim((string)$roleStmt->fetchColumn())), array('hr', 'hrd', 'admin', 'super_admin'), true);
         } catch (PDOException $e) {
-            $isHrUser = false;
+            $roleStmt = null;
         }
-
+        $roleLower = $roleStmt ? strtolower(trim((string)$roleStmt->fetchColumn())) : '';
+        if (in_array($roleLower, array('hr', 'hrd'), true)) {
+            throw new RuntimeException('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
+        }
+        if (!$this->leaders->canApprove($leaderUserId, $companyId)) {
+            throw new RuntimeException('Anda tidak memiliki izin menyetujui izin keluar', 403);
+        }
         $this->pdo->beginTransaction();
         try {
             $selectSql = 'SELECT id, status, leader_user_id FROM izin_keluar WHERE id = ?';
@@ -336,7 +338,7 @@ class IzinKeluarService
                 $this->pdo->rollBack();
                 throw new RuntimeException('Pengajuan sudah diproses sebelumnya', 409);
             }
-            if (!$isHrUser && !empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
+            if (!empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
                 $this->pdo->rollBack();
                 throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada Leader lain', 403);
             }

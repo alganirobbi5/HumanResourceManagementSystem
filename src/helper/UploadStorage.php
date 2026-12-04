@@ -80,8 +80,35 @@ class UploadStorage
         return $ext !== '' ? ($prefix . '_' . $base . '.' . $ext) : ($prefix . '_' . $base);
     }
 
+    public static function normalizeAttachmentUrl($path)
+    {
+        $path = trim(str_replace('\\', '/', (string)$path));
+        if ($path === '' || strpos($path, 'data:') === 0) {
+            return null;
+        }
+        if (preg_match('/^https?:\/\//i', $path)) {
+            $path = preg_replace('#^https?://[^/]+(?::\d+)?/HRM/#i', 'https://hris.deswaintegragroup.id/HRM/', $path);
+            return $path;
+        }
+        $path = preg_replace('#^/var/www/html/HRM/?#i', '', $path);
+        $path = preg_replace('#^[A-Za-z]:/laragon/www/HumanResourceManagementSystem/?#i', '', $path);
+        $path = ltrim($path, '/');
+        $pos = strpos($path, 'uploads/');
+        if ($pos !== false) {
+            $path = substr($path, $pos);
+        }
+        if ($path === '') {
+            return null;
+        }
+        return 'https://hris.deswaintegragroup.id/HRM/' . ltrim($path, '/');
+    }
+
     public static function publicUrl($path)
     {
+        $normalized = self::normalizeAttachmentUrl($path);
+        if ($normalized !== null) {
+            return $normalized;
+        }
         $path = trim(str_replace('\\', '/', (string)$path));
         if ($path === '' || strpos($path, 'data:') === 0) {
             return null;
@@ -90,21 +117,7 @@ class UploadStorage
             return $path;
         }
         $path = ltrim($path, '/');
-        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-        $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
-        $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
-        $prefix = '';
-        $pos = strpos($script, '/src/api/');
-        if ($pos !== false) {
-            $prefix = substr($script, 0, $pos);
-        } elseif ($pos === false && $host === '') {
-            $prefix = '/HRM';
-        }
-        if ($host === '') {
-            $scheme = 'https';
-            $host = 'hris.deswaintegragroup.id';
-        }
-        return $scheme . '://' . $host . rtrim($prefix, '/') . '/' . $path;
+        return 'https://hris.deswaintegragroup.id/HRM/' . $path;
     }
 
     public static function storeUploadedFile(array $file, $feature, $maxBytes = 52428800)

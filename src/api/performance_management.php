@@ -33,17 +33,40 @@ function perfStatuses()
                  'need_action', 'approved', 'rejected', 'completed', 'not_completed');
 }
 
+function perfTableHasColumn(PDO $pdo, $table, $column)
+{
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1'
+        );
+        $stmt->execute(array($table, $column));
+        return $stmt->fetchColumn() !== false;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
 function perfEnsureColumn(PDO $pdo, $column, $definition)
 {
     try {
-        $stmt = $pdo->prepare('SHOW COLUMNS FROM performance_submissions LIKE ?');
-        $stmt->execute(array($column));
-        if ($stmt->fetch() !== false) {
+        if (perfTableHasColumn($pdo, 'performance_submissions', $column)) {
             return;
         }
         $pdo->exec('ALTER TABLE performance_submissions ADD COLUMN `' . $column . '` ' . $definition);
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
         error_log('performance_management.php column ' . $column . ': ' . $e->getMessage());
+    }
+}
+
+function perfEnsureColumnDefault(PDO $pdo, $column, $definition)
+{
+    try {
+        if (!perfTableHasColumn($pdo, 'performance_submissions', $column)) {
+            return;
+        }
+        $pdo->exec('ALTER TABLE performance_submissions MODIFY COLUMN `' . $column . '` ' . $definition);
+    } catch (Throwable $e) {
+        error_log('performance_management.php default ' . $column . ': ' . $e->getMessage());
     }
 }
 
@@ -55,13 +78,15 @@ function perfEnsureSchema(PDO $pdo)
             company_id INT NOT NULL,
             employee_id INT NOT NULL,
             atasan_tujuan_id INT NOT NULL,
-            periode VARCHAR(50) NOT NULL,
-            judul VARCHAR(255) NOT NULL,
+            periode VARCHAR(50) NOT NULL DEFAULT "",
+            period_label VARCHAR(100) NOT NULL DEFAULT "",
+            judul VARCHAR(255) NOT NULL DEFAULT "",
             deskripsi TEXT NULL,
             status VARCHAR(30) NOT NULL DEFAULT "submitted",
             reviewer_notes TEXT NULL,
             file_path VARCHAR(500) NULL,
             file_name VARCHAR(255) NULL,
+            attachments_json TEXT NULL,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             KEY idx_performance_submissions_company_employee (company_id, employee_id),
@@ -76,7 +101,7 @@ function perfEnsureSchema(PDO $pdo)
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             KEY idx_performance_comments_submission (submission_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
         error_log('performance_management.php schema: ' . $e->getMessage());
     }
     foreach (array(
@@ -84,16 +109,34 @@ function perfEnsureSchema(PDO $pdo)
         'employee_id' => 'INT NOT NULL DEFAULT 0',
         'atasan_tujuan_id' => 'INT NOT NULL DEFAULT 0',
         'periode' => 'VARCHAR(50) NOT NULL DEFAULT ""',
+        'period' => 'VARCHAR(50) NOT NULL DEFAULT ""',
+        'period_label' => 'VARCHAR(100) NOT NULL DEFAULT ""',
         'judul' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'title' => 'VARCHAR(255) NOT NULL DEFAULT ""',
         'deskripsi' => 'TEXT NULL',
+        'description' => 'TEXT NULL',
         'status' => 'VARCHAR(30) NOT NULL DEFAULT "submitted"',
         'reviewer_notes' => 'TEXT NULL',
         'file_path' => 'VARCHAR(500) NULL',
         'file_name' => 'VARCHAR(255) NULL',
+        'attachments_json' => 'TEXT NULL',
         'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
         'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
     ) as $column => $definition) {
         perfEnsureColumn($pdo, $column, $definition);
+    }
+    foreach (array(
+        'periode' => 'VARCHAR(50) NOT NULL DEFAULT ""',
+        'period' => 'VARCHAR(50) NOT NULL DEFAULT ""',
+        'period_label' => 'VARCHAR(100) NOT NULL DEFAULT ""',
+        'judul' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'title' => 'VARCHAR(255) NOT NULL DEFAULT ""',
+        'deskripsi' => "TEXT NULL",
+        'description' => "TEXT NULL",
+        'status' => 'VARCHAR(30) NOT NULL DEFAULT "submitted"',
+        'attachments_json' => 'TEXT NULL',
+    ) as $column => $definition) {
+        perfEnsureColumnDefault($pdo, $column, $definition);
     }
 }
 
@@ -106,13 +149,31 @@ function perfActorName(array $user)
     return mb_substr($name, 0, 120);
 }
 
-function perfFileUrl($path)
+function perfNormalizeAttachmentUrl($path)
 {
-    $path = (string)$path;
+    $path = trim(str_replace('\\', '/', (string)$path));
     if ($path === '' || strpos($path, 'data:') === 0) {
         return null;
     }
-    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+    if (preg_match('/^https?:\/\//i', $path)) {
+        return $path;
+    }
+    $path = preg_replace('#^/var/www/html/HRM/?#i', '', $path);
+    $path = preg_replace('#^[A-Za-z]:/laragon/www/HumanResourceManagementSystem/?#i', '', $path);
+    $path = ltrim($path, '/');
+    $pos = strpos($path, 'uploads/');
+    if ($pos !== false) {
+        $path = substr($path, $pos);
+    }
+    if ($path === '' || strpos($path, 'uploads/') !== 0) {
+        $path = ltrim($path, '/');
+    }
+    return 'https://hris.deswaintegragroup.id/HRM/' . ltrim($path, '/');
+}
+
+function perfFileUrl($path)
+{
+    return perfNormalizeAttachmentUrl($path);
 }
 
 function perfSelect()
@@ -170,31 +231,119 @@ function perfComments(PDO $pdo, array $ids)
     return $map;
 }
 
+function perfNormalizeAttachments($raw, $fallbackName = '', $fallbackPath = '')
+{
+    $items = array();
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            $raw = $decoded;
+        }
+    }
+    if (is_array($raw)) {
+        foreach ($raw as $it) {
+            if (is_string($it)) {
+                $it = array('path' => $it);
+            }
+            if (!is_array($it)) {
+                continue;
+            }
+            $path = isset($it['path']) ? $it['path'] : (isset($it['file_path']) ? $it['file_path'] : (isset($it['url']) ? $it['url'] : (isset($it['file_url']) ? $it['file_url'] : '')));
+            $url = perfNormalizeAttachmentUrl($path);
+            if ($url === null) {
+                continue;
+            }
+            $name = isset($it['name']) ? $it['name'] : (isset($it['file_name']) ? $it['file_name'] : (isset($it['namaFile']) ? $it['namaFile'] : basename((string)$path)));
+            $mime = isset($it['mime']) ? $it['mime'] : (isset($it['file_mime']) ? $it['file_mime'] : '');
+            $items[] = array(
+                'name' => (string)$name,
+                'file_name' => (string)$name,
+                'namaFile' => (string)$name,
+                'path' => strpos($path, 'uploads/') !== false ? substr($path, strpos($path, 'uploads/')) : ltrim((string)$path, '/'),
+                'url' => $url,
+                'file_url' => $url,
+                'mime' => (string)$mime,
+                'file_mime' => (string)$mime,
+            );
+        }
+    }
+    $fallbackUrl = perfNormalizeAttachmentUrl($fallbackPath);
+    if (!$items && $fallbackUrl !== null) {
+        $name = $fallbackName !== '' ? $fallbackName : basename((string)$fallbackPath);
+        $items[] = array(
+            'name' => (string)$name,
+            'file_name' => (string)$name,
+            'namaFile' => (string)$name,
+            'path' => strpos((string)$fallbackPath, 'uploads/') !== false ? substr((string)$fallbackPath, strpos((string)$fallbackPath, 'uploads/')) : ltrim((string)$fallbackPath, '/'),
+            'url' => $fallbackUrl,
+            'file_url' => $fallbackUrl,
+            'mime' => '',
+            'file_mime' => '',
+        );
+    }
+    return $items;
+}
+
 function perfPrepareRow($row, $userId, array $comments, PDO $pdo = null)
 {
     if (!is_array($row)) {
         $row = array();
     }
+    $attachments = $pdo !== null
+        ? HrisAttachments::fetch($pdo, 'performance', (int)(isset($row['id']) ? $row['id'] : 0), '../../')
+        : array();
+    $normalized = array();
+    foreach ($attachments as $a) {
+        $path = isset($a['path']) ? $a['path'] : (isset($a['file_path']) ? $a['file_path'] : '');
+        $url = perfNormalizeAttachmentUrl(isset($a['url']) ? $a['url'] : $path);
+        $a['url'] = $url;
+        $a['file_url'] = $url;
+        $normalized[] = $a;
+    }
+    if (!$normalized) {
+        $normalized = perfNormalizeAttachments(
+            isset($row['attachments_json']) ? $row['attachments_json'] : null,
+            isset($row['file_name']) ? (string)$row['file_name'] : '',
+            isset($row['file_path']) ? (string)$row['file_path'] : ''
+        );
+    }
+    $periode = isset($row['period_label']) && trim((string)$row['period_label']) !== '' ? (string)$row['period_label']
+        : (isset($row['periode']) ? (string)$row['periode'] : (isset($row['period']) ? (string)$row['period'] : ''));
+    $judul = isset($row['judul']) && trim((string)$row['judul']) !== '' ? (string)$row['judul']
+        : (isset($row['title']) ? (string)$row['title'] : '');
+    $deskripsi = isset($row['deskripsi']) && $row['deskripsi'] !== null ? (string)$row['deskripsi']
+        : (isset($row['description']) && $row['description'] !== null ? (string)$row['description'] : '');
+    $fileUrl = perfFileUrl(isset($row['file_path']) ? $row['file_path'] : '');
+    if ($fileUrl === null && !empty($normalized[0]['file_url'])) {
+        $fileUrl = $normalized[0]['file_url'];
+    }
+    $fileName = isset($row['file_name']) && $row['file_name'] !== null ? (string)$row['file_name'] : null;
+    if (($fileName === null || $fileName === '') && !empty($normalized[0]['file_name'])) {
+        $fileName = (string)$normalized[0]['file_name'];
+    }
     return array(
-        'id' => (int)$row['id'],
-        'employee_id' => (int)$row['employee_id'],
+        'id' => (int)(isset($row['id']) ? $row['id'] : 0),
+        'employee_id' => (int)(isset($row['employee_id']) ? $row['employee_id'] : 0),
         'employee_name' => isset($row['employee_name']) ? (string)$row['employee_name'] : '',
-        'atasan_tujuan_id' => (int)$row['atasan_tujuan_id'],
-        'periode' => (string)$row['periode'],
-        'judul' => (string)$row['judul'],
-        'deskripsi' => isset($row['deskripsi']) && $row['deskripsi'] !== null ? (string)$row['deskripsi'] : '',
-        'status' => (string)$row['status'],
+        'atasan_tujuan_id' => (int)(isset($row['atasan_tujuan_id']) ? $row['atasan_tujuan_id'] : 0),
+        'periode' => $periode,
+        'period_label' => $periode,
+        'period' => $periode,
+        'judul' => $judul,
+        'title' => $judul,
+        'deskripsi' => $deskripsi,
+        'description' => $deskripsi,
+        'status' => isset($row['status']) ? (string)$row['status'] : 'submitted',
         'reviewer_notes' => isset($row['reviewer_notes']) && $row['reviewer_notes'] !== null
             ? (string)$row['reviewer_notes'] : null,
-        'can_review' => (int)$row['atasan_tujuan_id'] === (int)$userId,
+        'can_review' => (int)(isset($row['atasan_tujuan_id']) ? $row['atasan_tujuan_id'] : 0) === (int)$userId,
         'comments' => $comments,
-        'file_url' => perfFileUrl(isset($row['file_path']) ? $row['file_path'] : ''),
-        'file_name' => isset($row['file_name']) && $row['file_name'] !== null ? (string)$row['file_name'] : null,
+        'file_url' => $fileUrl,
+        'file_name' => $fileName,
         'created_at' => isset($row['created_at']) ? $row['created_at'] : null,
         'updated_at' => isset($row['updated_at']) ? $row['updated_at'] : null,
-        'attachments' => $pdo !== null
-            ? HrisAttachments::fetch($pdo, 'performance', (int)(isset($row['id']) ? $row['id'] : 0), '../../')
-            : array()
+        'attachments' => $normalized,
+        'attachments_json' => json_encode($normalized),
     );
 }
 
@@ -514,31 +663,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$atasanOk) {
                 throw new InvalidArgumentException('atasan_tujuan_id tidak ditemukan pada perusahaan ini', 422);
             }
-            $periode = isset($body['periode']) ? trim((string)$body['periode']) : '';
-            $judul = isset($body['judul']) ? trim((string)$body['judul']) : '';
-            $deskripsi = isset($body['deskripsi']) ? trim((string)$body['deskripsi']) : '';
-            if ($periode === '' || $judul === '') {
-                throw new InvalidArgumentException('Judul dan periode wajib diisi', 422);
+            $periodValue = trim((string)(isset($_POST['period_label']) ? $_POST['period_label'] : (isset($body['period_label']) ? $body['period_label'] : (isset($_POST['period']) ? $_POST['period'] : (isset($body['period']) ? $body['period'] : (isset($_POST['periode']) ? $_POST['periode'] : (isset($body['periode']) ? $body['periode'] : '')))))));
+            $judul = trim((string)(isset($_POST['judul']) ? $_POST['judul'] : (isset($body['judul']) ? $body['judul'] : (isset($_POST['title']) ? $_POST['title'] : (isset($body['title']) ? $body['title'] : '')))));
+            $deskripsi = trim((string)(isset($_POST['deskripsi']) ? $_POST['deskripsi'] : (isset($body['deskripsi']) ? $body['deskripsi'] : (isset($_POST['description']) ? $_POST['description'] : (isset($body['description']) ? $body['description'] : '')))));
+            if ($judul === '') {
+                throw new InvalidArgumentException('Judul wajib diisi', 422);
             }
             $files = perfResolveFiles($body);
             $file = !empty($files) ? $files[0] : null;
+            $attachmentsJson = json_encode(perfNormalizeAttachments($files, $file ? $file['name'] : '', $file ? $file['path'] : ''));
 
-            $stmt = $pdo->prepare(
-                'INSERT INTO performance_submissions
-                 (company_id, employee_id, atasan_tujuan_id, periode, judul, deskripsi, status,
-                  file_path, file_name, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, "submitted", ?, ?, NOW(), NOW())'
-            );
-            $stmt->execute(array(
-                $companyKeyValue,
-                $targetEmployeeId,
-                $atasanId,
-                mb_substr($periode, 0, 50),
-                mb_substr($judul, 0, 255),
-                $deskripsi !== '' ? $deskripsi : null,
-                $file ? $file['path'] : null,
-                $file ? $file['name'] : null
-            ));
+            $columns = array();
+            $values = array();
+            $addCol = function ($col, $val) use (&$columns, &$values, $pdo) {
+                if (perfTableHasColumn($pdo, 'performance_submissions', $col)) {
+                    $columns[] = $col;
+                    $values[] = $val;
+                }
+            };
+            $addCol('company_id', $companyKeyValue);
+            $addCol('employee_id', $targetEmployeeId);
+            $addCol('atasan_tujuan_id', $atasanId);
+            $addCol('periode', mb_substr($periodValue, 0, 50));
+            $addCol('period', mb_substr($periodValue, 0, 50));
+            $addCol('period_label', mb_substr($periodValue, 0, 100));
+            $addCol('judul', mb_substr($judul, 0, 255));
+            $addCol('title', mb_substr($judul, 0, 255));
+            $addCol('deskripsi', $deskripsi !== '' ? $deskripsi : null);
+            $addCol('description', $deskripsi !== '' ? $deskripsi : null);
+            $addCol('status', 'submitted');
+            $addCol('file_path', $file ? $file['path'] : null);
+            $addCol('file_name', $file ? $file['name'] : null);
+            $addCol('attachments_json', $attachmentsJson);
+            $addCol('created_at', date('Y-m-d H:i:s'));
+            $addCol('updated_at', date('Y-m-d H:i:s'));
+
+            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+            $stmt = $pdo->prepare('INSERT INTO performance_submissions (' . implode(', ', $columns) . ') VALUES (' . $placeholders . ')');
+            $stmt->execute($values);
             $id = (int)$pdo->lastInsertId();
             HrisAttachments::save($pdo, 'performance', $id, $files);
             $row = perfFetchRow($pdo, $id, $companyKeyValue);

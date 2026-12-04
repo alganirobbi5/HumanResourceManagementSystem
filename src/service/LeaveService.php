@@ -240,37 +240,52 @@ class LeaveService
     }
 
     /**
-     * Hitung jumlah hari cuti di sisi server (aturan via Config::LEAVE_DAY_COUNT_RULE).
+     * Hitung hanya hari kerja (Senin-Jumat), abaikan Sabtu/Minggu.
      */
-    public function calculateDays($startDate, $endDate, $companyId = null)
+    public static function countWorkingDays($startDate, $endDate)
     {
-        $start = DateTimeImmutable::createFromFormat('Y-m-d', $startDate);
-        $end = DateTimeImmutable::createFromFormat('Y-m-d', $endDate);
-        if (!$start || !$end || $start->format('Y-m-d') !== $startDate || $end->format('Y-m-d') !== $endDate) {
-            throw new InvalidArgumentException('Format tanggal tidak valid');
+        $start = DateTimeImmutable::createFromFormat('Y-m-d', (string)$startDate);
+        $end = DateTimeImmutable::createFromFormat('Y-m-d', (string)$endDate);
+        if (!$start || !$end || $start->format('Y-m-d') !== (string)$startDate || $end->format('Y-m-d') !== (string)$endDate) {
+            throw new InvalidArgumentException('Format tanggal tidak valid', 422);
         }
         if ($end < $start) {
-            throw new InvalidArgumentException('Tanggal selesai tidak boleh lebih awal dari tanggal mulai');
+            throw new InvalidArgumentException('Tanggal selesai tidak boleh lebih awal dari tanggal mulai', 422);
         }
-
-        $holidayDates = array();
-        if (!$this->holidays) {
-            require_once __DIR__ . '/HolidayService.php';
-            $this->holidays = new HolidayService($this->db->getPdo());
-        }
-        $holidayDates = array_flip($this->holidays->datesFor(null));
-
         $days = 0;
         $cursor = $start;
         while ($cursor <= $end) {
-            $isHoliday = isset($holidayDates[$cursor->format('Y-m-d')]);
-            $isWorkday = (int)$cursor->format('N') <= 5;
-            if (!$isHoliday && (Config::LEAVE_DAY_COUNT_RULE !== 'kerja' || $isWorkday)) {
+            if ((int)$cursor->format('N') <= 5) {
                 $days++;
             }
             $cursor = $cursor->modify('+1 day');
         }
         return $days;
+    }
+
+    public static function assertWorkingDateRange($startDate, $endDate)
+    {
+        $start = DateTimeImmutable::createFromFormat('Y-m-d', (string)$startDate);
+        $end = DateTimeImmutable::createFromFormat('Y-m-d', (string)$endDate);
+        if (!$start || !$end) {
+            throw new InvalidArgumentException('Format tanggal tidak valid', 422);
+        }
+        if ((int)$start->format('N') > 5 || (int)$end->format('N') > 5) {
+            throw new InvalidArgumentException('Tanggal mulai dan selesai cuti hanya boleh pada hari kerja (Senin–Jumat)', 400);
+        }
+        $days = self::countWorkingDays($startDate, $endDate);
+        if ($days <= 0) {
+            throw new InvalidArgumentException('Jumlah hari kerja cuti tidak valid', 400);
+        }
+        return $days;
+    }
+
+    /**
+     * Hitung jumlah hari cuti di sisi server (aturan via Config::LEAVE_DAY_COUNT_RULE).
+     */
+    public function calculateDays($startDate, $endDate, $companyId = null)
+    {
+        return self::countWorkingDays($startDate, $endDate);
     }
 
     private function hasLeaveRequestColumn($column)
@@ -871,18 +886,22 @@ class LeaveService
 
     private function assertLeaderCanDecide($row, $approverUserId, $companyId = null)
     {
-        if (!$this->leaders->canApprove($approverUserId, $companyId)) {
-            throw new RuntimeException('Anda tidak memiliki izin menyetujui pengajuan cuti', 403);
-        }
-        $isHrUser = false;
+        $roleLower = '';
         try {
             $stmt = $this->db->getPdo()->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
             $stmt->execute(array((int)$approverUserId));
-            $isHrUser = in_array(strtolower(trim((string)$stmt->fetchColumn())), array('hr', 'hrd', 'admin', 'super_admin'), true);
+            $roleLower = strtolower(trim((string)$stmt->fetchColumn()));
         } catch (Exception $e) {
-            $isHrUser = false;
+            $roleLower = '';
         }
-        if (!$isHrUser && !empty($row['leader_user_id'])
+        if (in_array($roleLower, array('hr', 'hrd'), true)) {
+            throw new RuntimeException('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
+        }
+        if (!$this->leaders->canApprove($approverUserId, $companyId)) {
+            throw new RuntimeException('Anda tidak memiliki izin menyetujui pengajuan cuti', 403);
+        }
+        $isPrivileged = in_array($roleLower, array('admin', 'super_admin', 'superadmin'), true);
+        if (!$isPrivileged && !empty($row['leader_user_id'])
             && (int)$row['leader_user_id'] !== (int)$approverUserId) {
             throw new RuntimeException('Pengajuan cuti ini ditujukan kepada Leader lain', 403);
         }

@@ -156,7 +156,9 @@ class HrisAttachments
                 'url' => $publicUrl,
                 'file_url' => $publicUrl,
                 'path' => $path,
+                'file_path' => $path,
                 'mime' => (string)$row['file_mime'],
+                'file_mime' => (string)$row['file_mime'],
             );
         }
         return $out;

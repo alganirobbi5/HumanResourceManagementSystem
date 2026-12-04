@@ -94,6 +94,11 @@ if ($leaderUserId <= 0 || !$leaderService->isLeader($leaderUserId, $companyId)) 
     Json::error('Leader persetujuan cuti tidak valid', 422);
 }
 
+$userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth::role())));
+if (in_array($userRole, array('hr', 'hrd'), true)) {
+    Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
+}
+
 $startDate = isset($data['start_date']) ? trim((string)$data['start_date']) : '';
 $endDate = isset($data['end_date']) ? trim((string)$data['end_date']) : '';
 $reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
@@ -116,9 +121,34 @@ try {
     $normalized = LeaveCategoryService::normalize($categoryInput, $startDate, $endDate, $startTimeInput, $endTimeInput);
     $startDate = $normalized['start_date'];
     $endDate = $normalized['end_date'];
-    $totalLeave = $normalized['days'] !== null
-        ? (float)$normalized['days']
-        : $leaveService->calculateDays($startDate, $endDate, $companyId);
+    $totalLeave = (float)LeaveService::assertWorkingDateRange($startDate, $endDate);
+
+    $remainingQuota = null;
+    try {
+        $year = (int)date('Y');
+        $balance = $leaveService->getBalance((int)$pemohonEmployeeId, $year, $companyId);
+        $remainingQuota = (float)$balance['entitled_days'] - (float)$balance['used_days'];
+    } catch (Throwable $qe) {
+        try {
+            $qStmt = $pdo->prepare('SELECT COALESCE(remaining_leave, remaining_leav, 0) AS sisa FROM employee_leaves WHERE employee_id = ? LIMIT 1');
+            $qStmt->execute(array((int)$pemohonEmployeeId));
+            $qRow = $qStmt->fetch(PDO::FETCH_ASSOC);
+            if ($qRow) $remainingQuota = (float)$qRow['sisa'];
+        } catch (Throwable $qe2) { $remainingQuota = null; }
+    }
+    if ($remainingQuota === null) {
+        try {
+            $q2 = $pdo->prepare('SELECT entitled_days, used_days FROM leave_balances WHERE employee_id = ? ORDER BY entitlement_year DESC, id DESC LIMIT 1');
+            $q2->execute(array((int)$pemohonEmployeeId));
+            $qr = $q2->fetch(PDO::FETCH_ASSOC);
+            if ($qr) $remainingQuota = (float)$qr['entitled_days'] - (float)$qr['used_days'];
+        } catch (Throwable $qe3) { $remainingQuota = null; }
+    }
+    if ($remainingQuota !== null && $totalLeave > $remainingQuota) {
+        $wd = (int)$totalLeave;
+        $rq = (float)$remainingQuota;
+        Json::error('Pengajuan gagal: jumlah hari cuti (' . $wd . ' hari kerja) melebihi sisa kuota cuti Anda (' . $rq . ' hari)', 400);
+    }
 
     $columns = array('employee_id', 'type', 'leave_from', 'leave_to', 'total_leave', 'status', 'leader_user_id', 'created_at');
     $values = array((int)$pemohonEmployeeId, $judul, $startDate, $endDate, $totalLeave, 1, $leaderUserId, time());

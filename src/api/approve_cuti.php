@@ -15,6 +15,10 @@ $user = Auth::requireApi();
 $leaderService = new LeaveLeaderService();
 $leaderUserId = Auth::userId();
 $companyId = Auth::companyId();
+$userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth::role())));
+if (in_array($userRole, array('hr', 'hrd'), true)) {
+    Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
+}
 $isHr = Auth::isHr();
 
 if (!$leaderService->canApprove($leaderUserId, $companyId)) {

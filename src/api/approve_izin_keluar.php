@@ -17,6 +17,10 @@ require_once __DIR__ . '/../service/LeaveLeaderService.php';
 
 $user = Auth::requireApi();
 $leaderUserId = (int)$user['id'];
+$userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth::role())));
+if (in_array($userRole, array('hr', 'hrd'), true)) {
+    Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
+}
 $leaders = new LeaveLeaderService();
 if (!$leaders->canApprove($leaderUserId, Auth::companyId())) {
     Json::error('Anda tidak memiliki izin menyetujui izin keluar', 403);
