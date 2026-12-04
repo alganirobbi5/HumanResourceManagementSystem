@@ -1,0 +1,11 @@
+# Batas upload untuk lampiran (video/dokumen besar).
+# Hanya dipakai bila PHP berjalan sebagai mod_php; di FastCGI abaikan
+# agar tidak menyebabkan HTTP 500.
+<IfModule mod_php.c>
+    php_value upload_max_filesize 100M
+    php_value post_max_size 130M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value memory_limit 256M
+    php_value max_input_vars 5000
+</IfModule>
