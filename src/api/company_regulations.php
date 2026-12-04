@@ -130,10 +130,30 @@ function regMimeMap()
         'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'xls' => 'application/vnd.ms-excel',
         'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'ppt' => 'application/vnd.ms-powerpoint',
+        'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         'jpg' => 'image/jpeg',
         'jpeg' => 'image/jpeg',
         'png' => 'image/png',
-        'webp' => 'image/webp'
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        'bmp' => 'image/bmp',
+        'heic' => 'image/heic',
+        'txt' => 'text/plain',
+        'csv' => 'text/csv',
+        'rtf' => 'application/rtf',
+        'json' => 'application/json',
+        'xml' => 'application/xml',
+        'mp4' => 'video/mp4',
+        'm4v' => 'video/x-m4v',
+        'mov' => 'video/quicktime',
+        'webm' => 'video/webm',
+        'mkv' => 'video/x-matroska',
+        'avi' => 'video/x-msvideo',
+        '3gp' => 'video/3gpp',
+        'zip' => 'application/zip',
+        'rar' => 'application/vnd.rar',
+        '7z' => 'application/x-7z-compressed'
     );
 }
 
@@ -156,13 +176,11 @@ function regStoreFileBytes($original, $bytes, $mimeHint = '')
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('Berkas tidak valid', 422);
     }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('Berkas terlalu besar (maksimal 10 MB)', 422);
+    if (strlen($bytes) > 100 * 1024 * 1024) {
+        throw new InvalidArgumentException('Berkas terlalu besar (maksimal 100 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if (!in_array($ext, array_keys(regMimeMap()), true)) {
-        throw new InvalidArgumentException('Jenis berkas tidak didukung', 422);
-    }
+    $ext = preg_replace('/[^a-z0-9]/', '', $ext);
     $dir = __DIR__ . '/../../uploads/regulations';
     if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
         throw new RuntimeException('Folder berkas tidak tersedia', 500);
