@@ -452,11 +452,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($r) {
                         $targetEmployeeId = (int)$r['id'];
                     } else {
-                        $st2 = $pdo->prepare('SELECT id FROM employees WHERE user_id = ? LIMIT 1');
-                        $st2->execute(array($uid));
-                        $r2 = $st2->fetch(PDO::FETCH_ASSOC);
-                        if ($r2) {
-                            $targetEmployeeId = (int)$r2['id'];
+                        try {
+                            $st2 = $pdo->prepare('SELECT id FROM employees WHERE user_id = ? LIMIT 1');
+                            $st2->execute(array($uid));
+                            $r2 = $st2->fetch(PDO::FETCH_ASSOC);
+                            if ($r2) {
+                                $targetEmployeeId = (int)$r2['id'];
+                            }
+                        } catch (Throwable $e) {
+                        }
+                    }
+                    if ($targetEmployeeId <= 0) {
+                        try {
+                            $st3 = $pdo->prepare('SELECT e.id FROM employees e JOIN users u ON u.username = e.user_name WHERE u.id = ? LIMIT 1');
+                            $st3->execute(array($uid));
+                            $r3 = $st3->fetch(PDO::FETCH_ASSOC);
+                            if ($r3) {
+                                $targetEmployeeId = (int)$r3['id'];
+                            }
+                        } catch (Throwable $e) {
                         }
                     }
                 }
@@ -464,20 +478,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($targetEmployeeId <= 0) {
                 throw new InvalidArgumentException('Identitas karyawan tidak tersedia. Pastikan akun terhubung ke data karyawan.', 422);
             }
-            if (!perfEmployeeInCompany($pdo, $targetEmployeeId, $companyKeyValue)) {
-                // Coba tanpa filter company jika companyKeyValue 0 / tidak match
-                $stChk = $pdo->prepare('SELECT id, company_id FROM employees WHERE id = ? LIMIT 1');
-                $stChk->execute(array($targetEmployeeId));
-                $empRow = $stChk->fetch(PDO::FETCH_ASSOC);
-                if (!$empRow) {
-                    throw new InvalidArgumentException('employee_id tidak ditemukan', 422);
+            $empRow = null;
+            $stChk = $pdo->prepare('SELECT id, company_id FROM employees WHERE id = ? LIMIT 1');
+            $stChk->execute(array($targetEmployeeId));
+            $empRow = $stChk->fetch(PDO::FETCH_ASSOC);
+            if (!$empRow) {
+                throw new InvalidArgumentException('employee_id tidak ditemukan', 422);
+            }
+            $empCompanyId = isset($empRow['company_id']) ? (int)$empRow['company_id'] : 0;
+            if ($companyKeyValue <= 0 && $empCompanyId > 0) {
+                $companyKeyValue = $empCompanyId;
+            }
+            if ($companyKeyValue > 0 && $empCompanyId > 0 && $empCompanyId !== $companyKeyValue) {
+                // Izinkan jika employee memang milik user login (kasus company session tidak sinkron).
+                $ownsEmployee = $isHr;
+                if (!$ownsEmployee) {
+                    $own = $pdo->prepare('SELECT 1 FROM users WHERE id = ? AND employee_id = ? LIMIT 1');
+                    $own->execute(array((int)$userId, $targetEmployeeId));
+                    $ownsEmployee = (bool)$own->fetchColumn();
                 }
-                if ($companyKeyValue > 0 && (int)$empRow['company_id'] !== $companyKeyValue) {
+                if (!$ownsEmployee) {
                     throw new InvalidArgumentException('employee_id tidak ditemukan pada perusahaan ini', 422);
                 }
+                $companyKeyValue = $empCompanyId;
             }
             $atasanId = isset($body['atasan_tujuan_id']) ? (int)$body['atasan_tujuan_id'] : 0;
-            if ($atasanId <= 0 || !perfUserInCompany($pdo, $atasanId, $companyKeyValue)) {
+            if ($atasanId <= 0) {
+                throw new InvalidArgumentException('Atasan/SLT tujuan wajib dipilih', 422);
+            }
+            $atasanOk = perfUserInCompany($pdo, $atasanId, $companyKeyValue);
+            if (!$atasanOk && $companyKeyValue > 0) {
+                // Fallback: validasi atasan berdasarkan company employee jika mapping user company berbeda.
+                $atasanOk = perfUserInCompany($pdo, $atasanId, 0);
+            }
+            if (!$atasanOk) {
                 throw new InvalidArgumentException('atasan_tujuan_id tidak ditemukan pada perusahaan ini', 422);
             }
             $periode = isset($body['periode']) ? trim((string)$body['periode']) : '';
