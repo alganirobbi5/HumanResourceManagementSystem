@@ -205,6 +205,35 @@ function chatEnsureSchema(PDO $pdo)
         try { chatEnsureColumn($pdo, $col[0], $col[1], $col[2]); }
         catch (Throwable $e) { error_log('room_chat DDL alter ' . $col[0] . '.' . $col[1] . ': ' . $e->getMessage()); }
     }
+    chatMigrateRoomTypeColumns($pdo);
+}
+
+function chatMigrateRoomTypeColumns(PDO $pdo)
+{
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = ?'
+        );
+        $stmt->execute(array('room_type'));
+        $tables = $stmt->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Throwable $e) {
+        $tables = array('chat_rooms');
+    }
+    if (!is_array($tables) || count($tables) === 0) {
+        $tables = array('chat_rooms');
+    }
+    foreach ($tables as $table) {
+        $table = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$table);
+        if ($table === '') {
+            continue;
+        }
+        try {
+            $pdo->exec("ALTER TABLE `" . $table . "` MODIFY COLUMN `room_type` VARCHAR(50) NOT NULL DEFAULT 'group'");
+        } catch (Throwable $e) {
+            error_log('room_chat DDL room_type ' . $table . ': ' . $e->getMessage());
+        }
+    }
 }
 
 function chatEnsureGroupSchema(PDO $pdo)
@@ -308,7 +337,7 @@ function chatAllUsersQuery(PDO $pdo)
 
 function chatIsHrdAdminRole($role)
 {
-    return in_array(strtolower(trim((string)$role)), array('hr', 'hrd', 'admin', 'super_admin'), true);
+    return in_array(strtolower(trim((string)$role)), array('hr', 'hrd', 'admin', 'super_admin', 'superadmin'), true);
 }
 
 function chatFindCompanyHrdUserId(PDO $pdo, $companyId)
@@ -553,7 +582,9 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId, $currentRole
     if ($leftAt !== null) {
         list($leftAtIso,) = chatFormatTime($leftAt, $GLOBALS['accountTimezone'], $GLOBALS['storedTimezone']);
     }
-    $isCreator = ((int)$group['created_by'] === (int)$currentUserId) || chatIsHrdAdminRole($currentRole);
+    $isCreator = ((int)$group['created_by'] === (int)$currentUserId);
+    $isHrOrAdmin = chatIsHrdAdminRole($currentRole);
+    $canManage = ($isCreator || $isHrOrAdmin);
     return array(
         'id' => $groupId,
         'name' => isset($group['name']) ? (string)$group['name'] : 'Ruang Obrolan Karyawan',
@@ -561,6 +592,8 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId, $currentRole
         'avatar_url' => !empty($group['avatar_url']) ? chatPublicUrl($group['avatar_url']) : null,
         'created_by' => (int)$group['created_by'],
         'is_creator' => $isCreator,
+        'is_hr_or_admin' => $isHrOrAdmin,
+        'can_manage' => $canManage,
         'is_member' => (bool)$isMember,
         'left_at' => $leftAtIso,
         'member_count' => count($activeMembers),
@@ -1808,6 +1841,8 @@ try {
             Json::error('Anda bukan anggota aktif grup ini', 403);
         }
         $isCreator = ((int)$group['created_by'] === (int)$userId);
+        $isHrOrAdmin = chatIsHrdAdminRole($role);
+        $canManage = ($isCreator || $isHrOrAdmin);
         $updates = array();
         $params = array();
         if (array_key_exists('description', $body) || isset($_POST['description'])) {
@@ -1818,7 +1853,7 @@ try {
         $nameSent = array_key_exists('name', $body) || isset($_POST['name']);
         $avatarPath = chatResolveAvatarUpload();
         if ($nameSent || $avatarPath !== null) {
-            if (!$isCreator) Json::error('Hanya pembuat grup yang dapat mengubah nama atau foto grup', 403);
+            if (!$canManage) Json::error('Hanya pembuat grup atau HR/Admin yang dapat mengubah nama atau foto grup', 403);
             if ($nameSent) {
                 $name = trim((string)(array_key_exists('name', $body) ? $body['name'] : $_POST['name']));
                 if ($name === '') Json::error('Nama grup wajib diisi', 422);
@@ -1839,8 +1874,10 @@ try {
 
     if ($action === 'add_group_members') {
         $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
-        if ((int)$group['created_by'] !== (int)$userId) {
-            Json::error('Hanya pembuat grup yang dapat menambahkan anggota', 403);
+        $isCreator = ((int)$group['created_by'] === (int)$userId);
+        $isHrOrAdmin = chatIsHrdAdminRole($role);
+        if (!$isCreator && !$isHrOrAdmin) {
+            Json::error('Hanya pembuat grup atau HR/Admin yang dapat menambahkan anggota', 403);
         }
         $idsRaw = isset($body['user_ids']) ? $body['user_ids'] : (isset($_POST['user_ids']) ? $_POST['user_ids'] : array());
         if (is_string($idsRaw)) {
@@ -1871,9 +1908,10 @@ try {
 
     if ($action === 'remove_group_member') {
         $group = chatGetCompanyGroup($pdo, $companyKey, $userId);
-        $isCreator = ((int)$group['created_by'] === (int)$userId) || chatIsHrdAdminRole($role);
-        if (!$isCreator) {
-            Json::error('Hanya pembuat grup yang dapat mengeluarkan anggota', 403);
+        $isCreator = ((int)$group['created_by'] === (int)$userId);
+        $isHrOrAdmin = chatIsHrdAdminRole($role);
+        if (!$isCreator && !$isHrOrAdmin) {
+            Json::error('Hanya pembuat grup atau HR/Admin yang dapat mengeluarkan anggota', 403);
         }
         $targetUserId = isset($body['user_id']) ? (int)$body['user_id'] : (isset($body['target_user_id']) ? (int)$body['target_user_id'] : 0);
         if ($targetUserId <= 0) {
