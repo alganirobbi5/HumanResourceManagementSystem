@@ -17,7 +17,7 @@ if (!function_exists('hris_apply_cors')) {
             $corsHeaders = array(
                 'access-control-allow-origin' => 'Access-Control-Allow-Origin: *',
                 'access-control-allow-methods' => 'Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS',
-                'access-control-allow-headers' => 'Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Accept, Origin',
+                'access-control-allow-headers' => 'Access-Control-Allow-Headers: Content-Type, Authorization, X-Authorization, X-Requested-With, Accept, Origin',
                 'access-control-max-age' => 'Access-Control-Max-Age: 86400',
             );
             foreach ($corsHeaders as $k => $v) {
