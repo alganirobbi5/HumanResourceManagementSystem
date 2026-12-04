@@ -35,33 +35,58 @@ class LeaveLeaderService
                     KEY idx_leave_leaders_employee (employee_id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
             }
-            if ($this->pdo->query("SHOW TABLES LIKE 'leave_leaders'")->fetchColumn()) {
-                if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'jabatan'")->fetch()) {
-                    $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT NULL AFTER keterangan');
+            $schema = (string)$this->pdo->query('SELECT DATABASE()')->fetchColumn();
+            if ($schema !== '') {
+                $infoColStmt = $this->pdo->prepare(
+                    'SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1'
+                );
+                if ($this->pdo->query("SHOW TABLES LIKE 'leave_leaders'")->fetchColumn()) {
+                    $infoColStmt->execute(array($schema, 'leave_leaders', 'jabatan'));
+                    if ($infoColStmt->fetchColumn() === false) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT NULL AFTER keterangan');
+                    }
+                    $infoColStmt->execute(array($schema, 'leave_leaders', 'company_id'));
+                    if ($infoColStmt->fetchColumn() === false) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                    }
                 }
-                if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'company_id'")->fetch()) {
-                    $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                if ($this->pdo->query("SHOW TABLES LIKE 'employees'")->fetchColumn()) {
+                    $infoColStmt->execute(array($schema, 'employees', 'jabatan'));
+                    if ($infoColStmt->fetchColumn() === false) {
+                        $this->pdo->exec('ALTER TABLE employees ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT "" AFTER position_name');
+                    }
                 }
-            }
-            if ($this->pdo->query("SHOW TABLES LIKE 'employees'")->fetchColumn()) {
-                if (!$this->pdo->query("SHOW COLUMNS FROM employees LIKE 'jabatan'")->fetch()) {
-                    $this->pdo->exec('ALTER TABLE employees ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT "" AFTER position_name');
+                $columns = array(
+                    'leader_user_id' => 'INT(11) NULL DEFAULT NULL',
+                    'approved_by_user_id' => 'INT(11) NULL DEFAULT NULL',
+                    'approved_by_name' => 'VARCHAR(150) NULL DEFAULT NULL',
+                    'catatan_leader' => 'TEXT NULL',
+                    'decided_at' => 'DATETIME NULL DEFAULT NULL',
+                );
+                foreach (array('leave_requests', 'leaves', 'employee_leavs') as $table) {
+                    if (!$this->pdo->query("SHOW TABLES LIKE '" . $table . "'")->fetchColumn()) {
+                        continue;
+                    }
+                    foreach ($columns as $name => $definition) {
+                        $infoColStmt->execute(array($schema, $table, $name));
+                        if ($infoColStmt->fetchColumn() === false) {
+                            $this->pdo->exec('ALTER TABLE ' . $table . ' ADD COLUMN ' . $name . ' ' . $definition);
+                        }
+                    }
                 }
-            }
-            $columns = array(
-                'leader_user_id' => 'INT(11) NULL DEFAULT NULL',
-                'approved_by_user_id' => 'INT(11) NULL DEFAULT NULL',
-                'approved_by_name' => 'VARCHAR(150) NULL DEFAULT NULL',
-                'catatan_leader' => 'TEXT NULL',
-                'decided_at' => 'DATETIME NULL DEFAULT NULL',
-            );
-            foreach (array('leave_requests', 'leaves', 'employee_leavs') as $table) {
-                if (!$this->pdo->query("SHOW TABLES LIKE '" . $table . "'")->fetchColumn()) {
-                    continue;
+            } else {
+                // Fallback jika DATABASE() kosong
+                if ($this->pdo->query("SHOW TABLES LIKE 'leave_leaders'")->fetchColumn()) {
+                    if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'jabatan'")->fetch()) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT NULL AFTER keterangan');
+                    }
+                    if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'company_id'")->fetch()) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                    }
                 }
-                foreach ($columns as $name => $definition) {
-                    if (!$this->pdo->query("SHOW COLUMNS FROM " . $table . " LIKE '" . $name . "'")->fetch()) {
-                        $this->pdo->exec('ALTER TABLE ' . $table . ' ADD COLUMN ' . $name . ' ' . $definition);
+                if ($this->pdo->query("SHOW TABLES LIKE 'employees'")->fetchColumn()) {
+                    if (!$this->pdo->query("SHOW COLUMNS FROM employees LIKE 'jabatan'")->fetch()) {
+                        $this->pdo->exec('ALTER TABLE employees ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT "" AFTER position_name');
                     }
                 }
             }
