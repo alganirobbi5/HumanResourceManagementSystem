@@ -163,7 +163,7 @@ try {
                     $path = isset($item['path']) ? trim((string)$item['path']) : '';
                     $hasSource = $url !== '' || $path !== '';
                     if (!$hasSource && isset($item['dataUrl']) && is_string($item['dataUrl'])
-                        && strlen($item['dataUrl']) > 64 * 1024) {
+                        && strlen($item['dataUrl']) > 8 * 1024 * 1024) {
                         unset($item['dataUrl']);
                         $item['preview_unavailable'] = true;
                     }
