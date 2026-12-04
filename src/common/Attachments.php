@@ -39,7 +39,7 @@ class HrisAttachments
         }
         $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
         if ($tmp === '' || !is_uploaded_file($tmp)) {
-            return;
+            throw new InvalidArgumentException('Lampiran tidak valid', 422);
         }
         $name = isset($file['name']) ? basename((string)$file['name']) : 'lampiran';
         $key = md5($tmp . '|' . $name);

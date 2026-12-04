@@ -256,10 +256,21 @@ function perfExtensionForMime($mime)
         'application/pdf' => 'pdf',
         'application/msword' => 'doc',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
+        'application/vnd.ms-excel' => 'xls',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => 'xlsx',
         'image/jpeg' => 'jpg',
-        'image/png' => 'png'
+        'image/png' => 'png',
+        'image/webp' => 'webp',
+        'image/gif' => 'gif',
+        'video/mp4' => 'mp4',
+        'video/quicktime' => 'mov',
+        'video/webm' => 'webm',
+        'video/x-matroska' => 'mkv',
+        'text/plain' => 'txt',
+        'text/csv' => 'csv',
+        'application/zip' => 'zip'
     );
-    return isset($map[(string)$mime]) ? $map[(string)$mime] : 'pdf';
+    return isset($map[(string)$mime]) ? $map[(string)$mime] : 'bin';
 }
 
 function perfNormalizeUpload(array $file)
@@ -281,8 +292,8 @@ function perfStoreFileBytes($original, $bytes)
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('File tidak valid', 422);
     }
-    if (strlen($bytes) > 25 * 1024 * 1024) {
-        throw new InvalidArgumentException('File terlalu besar (maksimal 25 MB)', 422);
+    if (strlen($bytes) > 100 * 1024 * 1024) {
+        throw new InvalidArgumentException('File terlalu besar (maksimal 100 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
     $ext = preg_replace('/[^a-z0-9]/', '', $ext);
