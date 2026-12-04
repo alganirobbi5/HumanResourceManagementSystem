@@ -68,10 +68,6 @@ if ($method === 'GET') {
 }
 
 if ($method === 'POST') {
-    $userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth::role())));
-    if (in_array($userRole, array('hr', 'hrd'), true)) {
-        Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
-    }
     $pemohonEmployeeId = AdminLeaveIdentityService::ensureEmployeeId(
         DBConnection::pdo(),
         $user,

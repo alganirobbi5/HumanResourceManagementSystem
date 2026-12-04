@@ -94,11 +94,6 @@ if ($leaderUserId <= 0 || !$leaderService->isLeader($leaderUserId, $companyId)) 
     Json::error('Leader persetujuan cuti tidak valid', 422);
 }
 
-$userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth::role())));
-if (in_array($userRole, array('hr', 'hrd'), true)) {
-    Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
-}
-
 $startDate = isset($data['start_date']) ? trim((string)$data['start_date']) : '';
 $endDate = isset($data['end_date']) ? trim((string)$data['end_date']) : '';
 $reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
