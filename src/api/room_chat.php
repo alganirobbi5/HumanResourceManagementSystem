@@ -258,9 +258,24 @@ function chatEnsureGroupSchema(PDO $pdo)
             avatar_url VARCHAR(255) NULL,
             created_by INT NOT NULL,
             created_at DATETIME NOT NULL,
+            updated_at DATETIME NULL,
             UNIQUE KEY uq_company_group (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     } catch (Throwable $e) { error_log('room_chat DDL room_chat_groups: ' . $e->getMessage()); }
+    foreach (array(
+        array('room_chat_groups', 'name', 'VARCHAR(150) NOT NULL DEFAULT "Ruang Obrolan Karyawan"'),
+        array('room_chat_groups', 'description', 'TEXT NULL'),
+        array('room_chat_groups', 'avatar_url', 'VARCHAR(255) NULL'),
+        array('room_chat_groups', 'updated_at', 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'),
+    ) as $col) {
+        try { chatEnsureColumn($pdo, $col[0], $col[1], $col[2]); }
+        catch (Throwable $e) { error_log('room_chat DDL alter ' . $col[0] . '.' . $col[1] . ': ' . $e->getMessage()); }
+    }
+    try {
+        if (chatTableHasColumn($pdo, 'room_chat_groups', 'updated_at')) {
+            $pdo->exec('UPDATE room_chat_groups SET updated_at = COALESCE(updated_at, created_at, NOW()) WHERE updated_at IS NULL');
+        }
+    } catch (Throwable $e) { error_log('room_chat DDL room_chat_groups updated_at backfill: ' . $e->getMessage()); }
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS room_chat_group_members (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -393,8 +408,8 @@ function chatEnsureCompanyGroup(PDO $pdo, $companyId, $currentUserId)
         $creatorId = chatFindCompanyHrdUserId($pdo, $companyId);
         if ($creatorId <= 0) $creatorId = $currentUserId;
         $now = gmdate('Y-m-d H:i:s');
-        $pdo->prepare('INSERT INTO room_chat_groups (company_id, name, description, avatar_url, created_by, created_at) VALUES (?, ?, NULL, NULL, ?, ?)')
-            ->execute(array($companyId, 'Ruang Obrolan Karyawan', $creatorId, $now));
+        $pdo->prepare('INSERT INTO room_chat_groups (company_id, name, description, avatar_url, created_by, created_at, updated_at) VALUES (?, ?, NULL, NULL, ?, ?, ?)')
+            ->execute(array($companyId, 'Ruang Obrolan Karyawan', $creatorId, $now, $now));
         $groupId = (int)$pdo->lastInsertId();
         $stmt = $pdo->prepare('SELECT * FROM room_chat_groups WHERE id = ? LIMIT 1');
         $stmt->execute(array($groupId));
@@ -645,6 +660,12 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId, $currentRole
     $isActualCreator = ((int)$group['created_by'] === (int)$currentUserId);
     $isHrOrAdmin = chatIsHrdAdminRole($currentRole);
     $canManage = ($isActualCreator || $isHrOrAdmin);
+    $updatedAtIso = null;
+    if (!empty($group['updated_at'])) {
+        list($updatedAtIso,) = chatFormatTime($group['updated_at'], $GLOBALS['accountTimezone'], $GLOBALS['storedTimezone']);
+    } elseif (!empty($group['created_at'])) {
+        list($updatedAtIso,) = chatFormatTime($group['created_at'], $GLOBALS['accountTimezone'], $GLOBALS['storedTimezone']);
+    }
     return array(
         'id' => $groupId,
         'name' => isset($group['name']) ? (string)$group['name'] : 'Ruang Obrolan Karyawan',
@@ -658,6 +679,7 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId, $currentRole
         'is_member' => (bool)$isMember,
         'left_at' => $leftAtIso,
         'member_count' => count($activeMembers),
+        'updated_at' => $updatedAtIso,
         'members' => $activeMembers,
         'available_users' => chatAvailableGroupUsers($pdo, $companyId, $groupId),
     );
@@ -1178,7 +1200,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         chatEnsureGeneral($pdo, $companyKey);
         $companyGroup = chatEnsureCompanyGroup($pdo, $companyKey, $userId);
 
-        if ($actionGet === 'group_info') {
+        if ($actionGet === 'group_info' || $actionGet === 'group_detail' || $actionGet === 'detail_grup') {
             $groupInfo = chatGroupInfoPayload($pdo, $companyKey, $userId, $role);
             Json::ok('OK', array_merge($groupInfo, array('data' => $groupInfo)));
         }
@@ -1406,6 +1428,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         );
         $roomStmt->execute(array($userId, $userId, $userId, $userId, $companyKey, $userId, $userId, $userId));
         $rooms = $roomStmt->fetchAll(PDO::FETCH_ASSOC);
+        $groupPayload = chatGroupInfoPayload($pdo, $companyKey, $userId, $role);
         foreach ($rooms as &$room) {
             $room['peer_user_id'] = isset($room['peer_user_id']) && $room['peer_user_id'] !== null ? (int)$room['peer_user_id'] : null;
             $room['is_group'] = in_array((string)$room['room_type'], array('company_general', 'group'), true);
@@ -1416,6 +1439,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             );
             $room['last_message_at_iso'] = $lastIso;
             $room['last_message_time_label'] = $lastLabel;
+            if (in_array((string)$room['room_type'], array('company_general', 'group'), true)) {
+                $room['room_name'] = (string)$groupPayload['name'];
+                $room['name'] = (string)$groupPayload['name'];
+                $room['description'] = $groupPayload['description'];
+                $room['avatar_url'] = $groupPayload['avatar_url'];
+                $room['member_count'] = (int)$groupPayload['member_count'];
+                $room['updated_at_group'] = $groupPayload['updated_at'];
+                $room['group_id'] = (int)$groupPayload['id'];
+            }
         }
         unset($room);
         $companyRoom = null;
@@ -1434,7 +1466,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 'id' => 0,
                 'company_id' => $companyKey,
                 'room_type' => 'company_general',
-                'room_name' => 'Ruang Obrolan Karyawan',
+                'room_name' => (string)$groupPayload['name'],
+                'name' => (string)$groupPayload['name'],
+                'description' => $groupPayload['description'],
+                'avatar_url' => $groupPayload['avatar_url'],
+                'member_count' => (int)$groupPayload['member_count'],
+                'updated_at_group' => $groupPayload['updated_at'],
+                'group_id' => (int)$groupPayload['id'],
                 'last_message' => null,
                 'last_message_at' => null,
                 'last_message_at_iso' => null,
@@ -1874,6 +1912,7 @@ try {
             }
         }
         if ($updates) {
+            $updates[] = 'updated_at = NOW()';
             $params[] = (int)$group['id'];
             $pdo->prepare('UPDATE room_chat_groups SET ' . implode(', ', $updates) . ' WHERE id = ?')->execute($params);
         }
@@ -1909,6 +1948,10 @@ try {
                 $added++;
             }
         }
+        if ($added > 0) {
+            try { $pdo->prepare('UPDATE room_chat_groups SET updated_at = NOW() WHERE id = ?')->execute(array((int)$group['id'])); }
+            catch (Throwable $e) { error_log('room_chat add_group_members updated_at: ' . $e->getMessage()); }
+        }
         $payload = chatGroupInfoPayload($pdo, $companyKey, $userId, $role);
         $payload['added_count'] = $added;
         Json::ok('Anggota grup diperbarui', array('data' => $payload));
@@ -1939,6 +1982,8 @@ try {
         }
         $stmt = $pdo->prepare('UPDATE room_chat_group_members SET status = "left", left_at = NOW() WHERE group_id = ? AND user_id = ?');
         $stmt->execute(array((int)$group['id'], $targetUserId));
+        try { $pdo->prepare('UPDATE room_chat_groups SET updated_at = NOW() WHERE id = ?')->execute(array((int)$group['id'])); }
+        catch (Throwable $e) { error_log('room_chat remove_group_member updated_at: ' . $e->getMessage()); }
         Json::ok('Anggota dikeluarkan dari grup', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId, $role)));
     }
 
@@ -1951,6 +1996,8 @@ try {
                                   ON DUPLICATE KEY UPDATE status = "left", left_at = NOW()');
             $ins->execute(array((int)$group['id'], $userId));
         }
+        try { $pdo->prepare('UPDATE room_chat_groups SET updated_at = NOW() WHERE id = ?')->execute(array((int)$group['id'])); }
+        catch (Throwable $e) { error_log('room_chat leave_group updated_at: ' . $e->getMessage()); }
         Json::ok('Anda telah keluar dari grup', array('data' => chatGroupInfoPayload($pdo, $companyKey, $userId, $role)));
     }
 
