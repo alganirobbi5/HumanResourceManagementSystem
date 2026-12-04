@@ -19,10 +19,8 @@ $userRole = strtolower(trim((string)(isset($user['role']) ? $user['role'] : Auth
 if (in_array($userRole, array('hr', 'hrd'), true)) {
     Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
 }
-$isHr = Auth::isHr();
-
-if (!$leaderService->canApprove($leaderUserId, $companyId)) {
-    Json::error('Anda tidak memiliki izin menyetujui pengajuan cuti', 403);
+if (!$leaderService->isLeader($leaderUserId, $companyId)) {
+    Json::error('Hanya SLT yang dapat menyetujui atau menolak pengajuan cuti', 403);
 }
 
 $data = Json::readRequest();
@@ -67,8 +65,8 @@ try {
     if ($statusSekarang !== '1' && $statusSekarang !== 'pending') {
         Json::error('Pengajuan sudah diproses sebelumnya', 409);
     }
-    if (!$isHr && !empty($leave['leader_user_id']) && (int)$leave['leader_user_id'] !== (int)$leaderUserId) {
-        Json::error('Pengajuan cuti ini ditujukan kepada Leader lain', 403);
+    if (!empty($leave['leader_user_id']) && (int)$leave['leader_user_id'] !== (int)$leaderUserId) {
+        Json::error('Pengajuan cuti ini ditujukan kepada SLT lain', 403);
     }
 
     $now = Config::companyNow()->format('Y-m-d H:i:s');

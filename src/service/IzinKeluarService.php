@@ -42,7 +42,7 @@ class IzinKeluarService
             $exists = $this->pdo->query("SHOW TABLES LIKE 'izin_keluar'");
             if (!$exists || !$exists->fetch()) {
                 $this->pdo->exec($sql);
-            }
+             }
             $columns = array(
                 'company_id' => 'INT(11) NULL DEFAULT NULL',
                 'leader_user_id' => 'INT(11) NULL DEFAULT NULL',
@@ -54,18 +54,18 @@ class IzinKeluarService
             foreach ($columns as $name => $definition) {
                 if (!$this->pdo->query("SHOW COLUMNS FROM izin_keluar LIKE '" . $name . "'")->fetch()) {
                     $this->pdo->exec('ALTER TABLE izin_keluar ADD COLUMN ' . $name . ' ' . $definition);
-                }
-            }
-        } catch (PDOException $e) {
+                 }
+             }
+         } catch (PDOException $e) {
             // Biarkan method yang dipakai yang melaporkan kegagalan.
-        }
+         }
     }
 
     private function validDate($value)
     {
         if (!is_string($value) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $m)) {
             return false;
-        }
+         }
         return checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
     }
 
@@ -73,7 +73,7 @@ class IzinKeluarService
     {
         if (!is_string($value) || !preg_match('/^(\d{2}):(\d{2})$/', $value, $m)) {
             return false;
-        }
+         }
         return (int)$m[1] >= 0 && (int)$m[1] <= 23 && (int)$m[2] >= 0 && (int)$m[2] <= 59;
     }
 
@@ -97,7 +97,7 @@ class IzinKeluarService
         if ($companyId !== null) {
             $sql .= ' AND i.company_id = ?';
             $params[] = (int)$companyId;
-        }
+         }
         $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
         $stmt->execute($params);
         return $stmt->fetch(PDO::FETCH_ASSOC);
@@ -108,25 +108,25 @@ class IzinKeluarService
         $employeeId = (int)$employeeId;
         if ($employeeId <= 0) {
             throw new InvalidArgumentException('Karyawan tidak valid', 422);
-        }
+         }
 
         $leaderInput = 0;
         foreach (array('leader_user_id', 'leader_id', 'slt_id', 'approver_id') as $leaderKey) {
             if (isset($input[$leaderKey]) && (int)$input[$leaderKey] > 0) {
                 $leaderInput = (int)$input[$leaderKey];
                 break;
-            }
-        }
+             }
+         }
         $leaderUserId = $this->leaders->resolveLeaderUserId($leaderInput, $companyId);
         if ($leaderUserId <= 0) {
             $leaderUserId = isset($input['leader_user_id']) ? (int)$input['leader_user_id'] : 0;
-        }
+         }
         if ($currentUserId !== null && $leaderUserId === (int)$currentUserId) {
             throw new InvalidArgumentException('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
-        }
+         }
         if ($leaderUserId <= 0 || !$this->leaders->isLeader($leaderUserId, $companyId)) {
             throw new InvalidArgumentException('Leader persetujuan izin keluar tidak valid', 422);
-        }
+         }
 
         $tanggal = isset($input['tanggal']) ? trim((string)$input['tanggal']) : '';
         $jamKeluar = isset($input['jam_keluar']) ? trim((string)$input['jam_keluar']) : '';
@@ -138,19 +138,19 @@ class IzinKeluarService
 
         if (!$this->validDate($tanggal)) {
             throw new InvalidArgumentException('Format tanggal tidak valid (YYYY-MM-DD)', 422);
-        }
+         }
         if (!$this->validTime($jamKeluar)) {
             throw new InvalidArgumentException('Format jam_keluar tidak valid (HH:MM)', 422);
-        }
+         }
         if ($kembali === 1 && $jamKembali === '') {
             throw new InvalidArgumentException('jam_kembali wajib diisi jika kembali ke kantor', 422);
-        }
+         }
         if ($jamKembali !== '' && !$this->validTime($jamKembali)) {
             throw new InvalidArgumentException('Format jam_kembali tidak valid (HH:MM)', 422);
-        }
+         }
         if ($kategori === '' || $alasan === '') {
             throw new InvalidArgumentException('Kategori dan alasan wajib diisi', 422);
-        }
+         }
 
         $columns = 'employee_id, tanggal, jam_keluar, jam_kembali, kembali_ke_kantor,
                     kategori, alasan, status, leader_user_id';
@@ -168,7 +168,7 @@ class IzinKeluarService
         if ($companyId !== null) {
             $columns .= ', company_id';
             $values[] = (int)$companyId;
-        }
+         }
         $stmt = $this->pdo->prepare(
             'INSERT INTO izin_keluar (' . $columns . ')
              VALUES (' . implode(', ', array_fill(0, count($values), '?')) . ')'
@@ -185,21 +185,21 @@ class IzinKeluarService
         if ($companyId !== null) {
             $conditions[] = 'i.company_id = ?';
             $params[] = (int)$companyId;
-        }
+         }
         if ($employeeId !== null) {
             $conditions[] = (int)$employeeId > 0 ? 'i.employee_id = ?' : '1 = 0';
             if ((int)$employeeId > 0) {
                 $params[] = (int)$employeeId;
-            }
-        }
+             }
+         }
         if ($leaderUserId !== null && (int)$leaderUserId > 0) {
             $conditions[] = 'i.leader_user_id = ?';
             $params[] = (int)$leaderUserId;
-        }
+         }
         if ($status !== null && $status !== '' && strcasecmp((string)$status, 'all') !== 0) {
             $conditions[] = 'i.status = ?';
             $params[] = (string)$status;
-        }
+         }
 
         $date = $tanggal !== null ? trim((string)$tanggal) : '';
         if ($date === '') {
@@ -207,57 +207,57 @@ class IzinKeluarService
                 if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
                     $date = trim((string)$filters[$key]);
                     break;
-                }
-            }
-        }
+                 }
+             }
+         }
         if ($date !== '' && $this->validDate($date)) {
             $conditions[] = 'i.tanggal = ?';
             $params[] = $date;
-        }
+         }
 
         $month = 0;
         foreach (array('month', 'bulan') as $key) {
             if (isset($filters[$key]) && (int)$filters[$key] > 0) {
                 $month = (int)$filters[$key];
                 break;
-            }
-        }
+             }
+         }
         if ($month >= 1 && $month <= 12) {
             $conditions[] = 'MONTH(i.tanggal) = ?';
             $params[] = $month;
-        }
+         }
 
         $year = 0;
         foreach (array('year', 'tahun') as $key) {
             if (isset($filters[$key]) && (int)$filters[$key] > 0) {
                 $year = (int)$filters[$key];
                 break;
-            }
-        }
+             }
+         }
         if ($year >= 1970 && $year <= 9999) {
             $conditions[] = 'YEAR(i.tanggal) = ?';
             $params[] = $year;
-        }
+         }
 
         $category = '';
         foreach (array('category', 'kategori') as $key) {
             if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
                 $category = trim((string)$filters[$key]);
                 break;
-            }
-        }
+             }
+         }
         if ($category !== '' && strcasecmp($category, 'semua') !== 0) {
             $conditions[] = 'i.kategori = ?';
             $params[] = $category;
-        }
+         }
 
         $search = '';
         foreach (array('search', 'keyword', 'nama', 'q') as $key) {
             if (isset($filters[$key]) && trim((string)$filters[$key]) !== '') {
                 $search = trim((string)$filters[$key]);
                 break;
-            }
-        }
+             }
+         }
         if ($search !== '') {
             $keyword = '%' . $search . '%';
             $conditions[] = '(e.first_name LIKE ? OR e.last_name LIKE ? OR e.user_name LIKE ? OR i.kategori LIKE ? OR i.alasan LIKE ?)';
@@ -266,7 +266,7 @@ class IzinKeluarService
             $params[] = $keyword;
             $params[] = $keyword;
             $params[] = $keyword;
-        }
+         }
 
         return array(
             'sql' => $conditions ? ' WHERE ' . implode(' AND ', $conditions) : '',
@@ -303,22 +303,22 @@ class IzinKeluarService
         $decision = strtolower(trim((string)$decision));
         if (!in_array($decision, array('approved', 'rejected'), true)) {
             throw new InvalidArgumentException('Keputusan harus approved atau rejected', 422);
-        }
+         }
         $leaderUserId = (int)$leaderUserId;
         $roleStmt = null;
         try {
             $roleStmt = $this->pdo->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
             $roleStmt->execute(array($leaderUserId));
-        } catch (PDOException $e) {
+         } catch (PDOException $e) {
             $roleStmt = null;
-        }
+         }
         $roleLower = $roleStmt ? strtolower(trim((string)$roleStmt->fetchColumn())) : '';
         if (in_array($roleLower, array('hr', 'hrd'), true)) {
             throw new RuntimeException('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
-        }
-        if (!$this->leaders->canApprove($leaderUserId, $companyId)) {
-            throw new RuntimeException('Anda tidak memiliki izin menyetujui izin keluar', 403);
-        }
+         }
+        if (!$this->leaders->isLeader($leaderUserId, $companyId)) {
+            throw new RuntimeException('Hanya SLT yang dapat menyetujui atau menolak izin keluar', 403);
+         }
         $this->pdo->beginTransaction();
         try {
             $selectSql = 'SELECT id, status, leader_user_id FROM izin_keluar WHERE id = ?';
@@ -326,22 +326,22 @@ class IzinKeluarService
             if ($companyId !== null) {
                 $selectSql .= ' AND company_id = ?';
                 $selectParams[] = (int)$companyId;
-            }
+             }
             $stmt = $this->pdo->prepare($selectSql . ' FOR UPDATE');
             $stmt->execute($selectParams);
             $row = $stmt->fetch(PDO::FETCH_ASSOC);
             if (!$row) {
                 $this->pdo->rollBack();
                 throw new InvalidArgumentException('Pengajuan izin keluar tidak ditemukan', 404);
-            }
+             }
             if ($row['status'] !== 'pending') {
                 $this->pdo->rollBack();
                 throw new RuntimeException('Pengajuan sudah diproses sebelumnya', 409);
-            }
+             }
             if (!empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
                 $this->pdo->rollBack();
-                throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada Leader lain', 403);
-            }
+                throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada SLT lain', 403);
+             }
 
             $leaderName = $this->leaders->leaderName($leaderUserId, $companyId);
             $updateSql = 'UPDATE izin_keluar
@@ -361,15 +361,15 @@ class IzinKeluarService
             if ($companyId !== null) {
                 $updateSql .= ' AND company_id = ?';
                 $updateParams[] = (int)$companyId;
-            }
+             }
             $this->pdo->prepare($updateSql)->execute($updateParams);
             $this->pdo->commit();
-        } catch (Exception $e) {
+         } catch (Exception $e) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
-            }
+             }
             throw $e;
-        }
+         }
         return $this->find((int)$id, $companyId);
     }
 }

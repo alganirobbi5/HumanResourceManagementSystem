@@ -22,8 +22,8 @@ if (in_array($userRole, array('hr', 'hrd'), true)) {
     Json::error('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
 }
 $leaders = new LeaveLeaderService();
-if (!$leaders->canApprove($leaderUserId, Auth::companyId())) {
-    Json::error('Anda tidak memiliki izin menyetujui izin keluar', 403);
+if (!$leaders->isLeader($leaderUserId, Auth::companyId())) {
+    Json::error('Hanya SLT yang dapat menyetujui atau menolak izin keluar', 403);
 }
 
 $data = Json::readRequest();
