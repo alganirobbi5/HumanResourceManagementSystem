@@ -438,9 +438,9 @@ function paySlipStoreFileBytes($original, $bytes, $mimeHint = '')
     if ($original === '' || $bytes === '') {
         throw new InvalidArgumentException('File slip gaji tidak valid', 422);
     }
-    $maxBytes = 25 * 1024 * 1024;
+    $maxBytes = 100 * 1024 * 1024;
     if (strlen($bytes) > $maxBytes) {
-        throw new InvalidArgumentException('File slip gaji terlalu besar (maksimal 25 MB)', 422);
+        throw new InvalidArgumentException('File slip gaji terlalu besar (maksimal 100 MB)', 422);
     }
     $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
     $ext = preg_replace('/[^a-z0-9]/', '', $ext);

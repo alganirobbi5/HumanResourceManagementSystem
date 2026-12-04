@@ -42,7 +42,8 @@ class HrisAttachments
             throw new InvalidArgumentException('Lampiran tidak valid', 422);
         }
         $name = isset($file['name']) ? basename((string)$file['name']) : 'lampiran';
-        $key = md5($tmp . '|' . $name);
+        $contentHash = @md5_file($tmp);
+        $key = ($contentHash !== false ? $contentHash : md5($tmp)) . '|' . $name;
         if (isset($seen[$key])) {
             return;
         }
