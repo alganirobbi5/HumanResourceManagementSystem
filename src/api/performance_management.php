@@ -287,35 +287,12 @@ function perfNormalizeUpload(array $file)
 
 function perfStoreFileBytes($original, $bytes)
 {
-    $original = basename((string)$original);
-    $bytes = (string)$bytes;
-    if ($original === '' || $bytes === '') {
-        throw new InvalidArgumentException('File tidak valid', 422);
-    }
-    if (strlen($bytes) > 100 * 1024 * 1024) {
-        throw new InvalidArgumentException('File terlalu besar (maksimal 100 MB)', 422);
-    }
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    $ext = preg_replace('/[^a-z0-9]/', '', $ext);
-    $dir = __DIR__ . '/../../uploads/performance';
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-        throw new RuntimeException('Folder lampiran tidak tersedia', 500);
-    }
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = $ext !== '' ? ('performance.' . $ext) : 'performance_file';
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    if (@file_put_contents($dir . DIRECTORY_SEPARATOR . $storedName, $bytes) === false) {
-        throw new RuntimeException('Gagal menyimpan lampiran', 500);
-    }
-    $mime = function_exists('mime_content_type')
-        ? (string)@mime_content_type($dir . DIRECTORY_SEPARATOR . $storedName)
-        : '';
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $stored = UploadStorage::storeBytes($original, $bytes, 'performance', '', 100 * 1024 * 1024);
     return array(
-        'name' => $original,
-        'path' => 'uploads/performance/' . $storedName,
-        'mime' => $mime !== '' ? $mime : 'application/octet-stream',
+        'name' => $stored['name'],
+        'path' => $stored['path'],
+        'mime' => $stored['mime'] !== '' ? $stored['mime'] : 'application/octet-stream',
     );
 }
 

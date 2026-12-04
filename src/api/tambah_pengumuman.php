@@ -32,12 +32,12 @@ $message = isset($data['message']) ? trim((string)$data['message']) : '';
 if ($title === '' || $message === '') {
     Json::error('Judul dan pesan tidak boleh kosong', 400);
 }
-
 function simpanLampiranUpload($file, $companyId)
 {
     $original = isset($file['name']) ? basename((string)$file['name']) : '';
     $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
     $err = isset($file['error']) ? (int)$file['error'] : UPLOAD_ERR_NO_FILE;
+
     if ($err === UPLOAD_ERR_NO_FILE) {
         return null;
     }
@@ -75,39 +75,23 @@ function simpanLampiranUpload($file, $companyId)
     );
     $mime = isset($mimeMap[$ext]) ? $mimeMap[$ext] : 'application/octet-stream';
 
-    $baseDir = realpath(__DIR__ . '/../../');
-    if ($baseDir === false) $baseDir = dirname(dirname(__DIR__));
-    $dir = $baseDir . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'pengumuman';
-    $permissionDenied = false;
-    if (!is_dir($dir)) { @mkdir($dir, 0775, true); }
-    if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
-    if (!is_dir($dir)) {
-        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hris_pengumuman';
-        @mkdir($dir, 0777, true);
-    }
-    if (!is_dir($dir)) {
-        return array('ok' => false, 'message' => 'Folder lampiran tidak tersedia: ' . $dir);
-    }
-    @chmod($dir, 0775);
-    clearstatcache(true, $dir);
-    if (!is_writable($dir)) { $permissionDenied = true; }
-    $safeBase = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($original, PATHINFO_FILENAME));
-    $safeBase = trim($safeBase, '_');
-    if ($safeBase === '') $safeBase = 'lampiran';
-    $namaFile = date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '_' . substr($safeBase, 0, 60) . '.' . $ext;
-    $dest = $dir . DIRECTORY_SEPARATOR . $namaFile;
-    $moved = false;
-    if (!$permissionDenied) {
-        $moved = @move_uploaded_file($tmp, $dest);
-        if (!$moved) {
-            $data = @file_get_contents($tmp);
-            $moved = ($data !== false && @file_put_contents($dest, $data) !== false);
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    try {
+        $stored = UploadStorage::storeUploadedFile($file, 'pengumuman', 100 * 1024 * 1024);
+        if (!$stored) {
+            return null;
         }
-    }
-    if (!$moved) {
+        $value = json_encode(array(
+            'url' => $stored['url'],
+            'path' => $stored['path'],
+            'namaFile' => $original,
+            'mime' => $stored['mime'] !== '' ? $stored['mime'] : $mime,
+        ));
+        return array('ok' => true, 'value' => $value);
+    } catch (Throwable $e) {
         $data = @file_get_contents($tmp);
         if ($data === false) {
-            return array('ok' => false, 'message' => 'Gagal membaca lampiran');
+            return array('ok' => false, 'message' => 'Gagal menyimpan lampiran: ' . $e->getMessage());
         }
         $value = json_encode(array(
             'dataUrl' => 'data:' . $mime . ';base64,' . base64_encode($data),
@@ -116,15 +100,6 @@ function simpanLampiranUpload($file, $companyId)
         ));
         return array('ok' => true, 'value' => $value);
     }
-    @chmod($dest, 0644);
-    $pathRelatif = 'uploads/pengumuman/' . $namaFile;
-    $value = json_encode(array(
-        'url' => '../../' . $pathRelatif,
-        'path' => $pathRelatif,
-        'namaFile' => $original,
-        'mime' => $mime,
-    ));
-    return array('ok' => true, 'value' => $value);
 }
 
 // Lampiran: dukung multipart/base64 tunggal (lama) dan multi-attachment (baru).

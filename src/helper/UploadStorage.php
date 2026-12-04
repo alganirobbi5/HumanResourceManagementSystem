@@ -1,0 +1,254 @@
+<?php
+
+class UploadStorage
+{
+    private static $featureDirs = array(
+        'pengumuman' => 'uploads/pengumuman',
+        'absensi' => 'uploads/absensi',
+        'room_chat' => 'uploads/room_chat',
+        'cuti' => 'uploads/cuti',
+        'izin_keluar' => 'uploads/izin_keluar',
+        'medical_claim' => 'uploads/medical_claim',
+        'performance' => 'uploads/performance',
+        'tiket_hr' => 'uploads/tiket_hr',
+        'peraturan_perusahaan' => 'uploads/peraturan_perusahaan',
+        'pay_slip' => 'uploads/pay_slip',
+        'profil' => 'uploads/profil',
+        'perusahaan' => 'uploads/perusahaan',
+    );
+
+    public static function baseDir()
+    {
+        return realpath(__DIR__ . '/../../') ?: (__DIR__ . '/../..');
+    }
+
+    public static function featureDir($feature)
+    {
+        $feature = self::sanitizeFeature($feature);
+        $relative = isset(self::$featureDirs[$feature])
+            ? self::$featureDirs[$feature]
+            : ('uploads/' . $feature);
+        return $relative;
+    }
+
+    private static function sanitizeFeature($feature)
+    {
+        $feature = strtolower(trim((string)$feature));
+        $feature = preg_replace('/[^a-z0-9_-]/', '_', $feature);
+        $feature = trim($feature, '_');
+        return $feature !== '' ? $feature : 'misc';
+    }
+
+    public static function ensureDir($relativeDir)
+    {
+        $relativeDir = trim(str_replace('\\', '/', (string)$relativeDir), '/');
+        $abs = self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeDir);
+        if (!is_dir($abs) && !@mkdir($abs, 0775, true) && !is_dir($abs)) {
+            throw new RuntimeException('Gagal membuat folder upload: ' . $relativeDir, 500);
+        }
+        @chmod($abs, 0775);
+        $index = $abs . DIRECTORY_SEPARATOR . 'index.html';
+        if (!is_file($index)) {
+            @file_put_contents($index, "<!DOCTYPE html><title></title>\n");
+        }
+        return $abs;
+    }
+
+    public static function cleanFileName($name)
+    {
+        $name = basename((string)$name);
+        $name = preg_replace('/[\x00-\x1F\x7F]/u', '_', $name);
+        $name = str_replace(array('/', '\\', chr(0)), '_', $name);
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        $ext = preg_replace('/[^a-z0-9]/', '', $ext);
+        $base = pathinfo($name, PATHINFO_FILENAME);
+        $base = preg_replace('/[^A-Za-z0-9._-]/', '_', $base);
+        $base = trim($base, '._-');
+        if ($base === '') {
+            $base = 'file';
+        }
+        $base = substr($base, 0, 120);
+        return $ext !== '' ? ($base . '.' . $ext) : $base;
+    }
+
+    public static function uniqueName($originalName)
+    {
+        $clean = self::cleanFileName($originalName);
+        $ext = strtolower(pathinfo($clean, PATHINFO_EXTENSION));
+        $base = pathinfo($clean, PATHINFO_FILENAME);
+        $prefix = date('Ymd_His') . '_' . bin2hex(random_bytes(4));
+        return $ext !== '' ? ($prefix . '_' . $base . '.' . $ext) : ($prefix . '_' . $base);
+    }
+
+    public static function publicUrl($path)
+    {
+        $path = trim(str_replace('\\', '/', (string)$path));
+        if ($path === '' || strpos($path, 'data:') === 0) {
+            return null;
+        }
+        if (preg_match('/^https?:\/\//i', $path)) {
+            return $path;
+        }
+        $path = ltrim($path, '/');
+        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
+        $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
+        $prefix = '';
+        $pos = strpos($script, '/src/api/');
+        if ($pos !== false) {
+            $prefix = substr($script, 0, $pos);
+        } elseif ($pos === false && $host === '') {
+            $prefix = '/HRM';
+        }
+        if ($host === '') {
+            $scheme = 'https';
+            $host = 'hris.deswaintegragroup.id';
+        }
+        return $scheme . '://' . $host . rtrim($prefix, '/') . '/' . $path;
+    }
+
+    public static function storeUploadedFile(array $file, $feature, $maxBytes = 52428800)
+    {
+        $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
+            return null;
+        }
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+        }
+        if ($err !== UPLOAD_ERR_OK) {
+            throw new InvalidArgumentException('Gagal mengunggah file', 422);
+        }
+        $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+        $original = isset($file['name']) ? basename((string)$file['name']) : '';
+        if ($tmp === '' || $original === '' || !is_uploaded_file($tmp)) {
+            throw new InvalidArgumentException('File upload tidak valid', 422);
+        }
+        $size = isset($file['size']) ? (int)$file['size'] : @filesize($tmp);
+        if ($size !== false && $size > $maxBytes) {
+            throw new InvalidArgumentException('Ukuran file terlalu besar', 422);
+        }
+        $relativeDir = self::featureDir($feature);
+        $absDir = self::ensureDir($relativeDir);
+        $storedName = self::uniqueName($original);
+        $dest = $absDir . DIRECTORY_SEPARATOR . $storedName;
+        if (!@move_uploaded_file($tmp, $dest)) {
+            $bytes = @file_get_contents($tmp);
+            if ($bytes === false || @file_put_contents($dest, $bytes) === false) {
+                throw new RuntimeException('Gagal menyimpan file upload', 500);
+            }
+        }
+        @chmod($dest, 0644);
+        $mime = isset($file['type']) ? trim((string)$file['type']) : '';
+        if ($mime === '' || strpos($mime, '/') === false) {
+            $mime = function_exists('mime_content_type') ? (string)@mime_content_type($dest) : '';
+        }
+        if ($mime === '') {
+            $mime = 'application/octet-stream';
+        }
+        $relativePath = $relativeDir . '/' . $storedName;
+        return array(
+            'name' => $original,
+            'file_name' => $original,
+            'stored_name' => $storedName,
+            'path' => $relativePath,
+            'file_path' => $relativePath,
+            'relative_path' => $relativePath,
+            'url' => self::publicUrl($relativePath),
+            'file_url' => self::publicUrl($relativePath),
+            'mime' => $mime,
+            'file_mime' => $mime,
+            'size' => is_file($dest) ? (int)@filesize($dest) : $size,
+        );
+    }
+
+    public static function storeBytes($original, $bytes, $feature, $mimeHint = '', $maxBytes = 52428800)
+    {
+        $original = basename((string)$original);
+        $bytes = (string)$bytes;
+        if ($original === '' || $bytes === '') {
+            throw new InvalidArgumentException('File tidak valid', 422);
+        }
+        if (strlen($bytes) > $maxBytes) {
+            throw new InvalidArgumentException('Ukuran file terlalu besar', 422);
+        }
+        $relativeDir = self::featureDir($feature);
+        $absDir = self::ensureDir($relativeDir);
+        $storedName = self::uniqueName($original);
+        $dest = $absDir . DIRECTORY_SEPARATOR . $storedName;
+        if (@file_put_contents($dest, $bytes) === false) {
+            throw new RuntimeException('Gagal menyimpan file upload', 500);
+        }
+        @chmod($dest, 0644);
+        $mime = trim((string)$mimeHint);
+        if ($mime === '' || strpos($mime, '/') === false) {
+            $mime = function_exists('mime_content_type') ? (string)@mime_content_type($dest) : '';
+        }
+        if ($mime === '') {
+            $mime = 'application/octet-stream';
+        }
+        $relativePath = $relativeDir . '/' . $storedName;
+        return array(
+            'name' => $original,
+            'file_name' => $original,
+            'stored_name' => $storedName,
+            'path' => $relativePath,
+            'file_path' => $relativePath,
+            'relative_path' => $relativePath,
+            'url' => self::publicUrl($relativePath),
+            'file_url' => self::publicUrl($relativePath),
+            'mime' => $mime,
+            'file_mime' => $mime,
+            'size' => strlen($bytes),
+        );
+    }
+
+    public static function normalizeFiles($key)
+    {
+        if (!isset($_FILES[$key]) || !is_array($_FILES[$key])) {
+            return array();
+        }
+        $file = $_FILES[$key];
+        if (isset($file['name']) && is_array($file['name'])) {
+            $out = array();
+            $count = count($file['name']);
+            for ($i = 0; $i < $count; $i++) {
+                $out[] = array(
+                    'name' => isset($file['name'][$i]) ? $file['name'][$i] : '',
+                    'type' => isset($file['type'][$i]) ? $file['type'][$i] : '',
+                    'tmp_name' => isset($file['tmp_name'][$i]) ? $file['tmp_name'][$i] : '',
+                    'error' => isset($file['error'][$i]) ? $file['error'][$i] : UPLOAD_ERR_NO_FILE,
+                    'size' => isset($file['size'][$i]) ? $file['size'][$i] : 0,
+                );
+            }
+            return $out;
+        }
+        return array($file);
+    }
+
+    public static function resolvePath($storedPath)
+    {
+        $path = trim(str_replace('\\', '/', (string)$storedPath));
+        if ($path === '') {
+            return null;
+        }
+        $path = ltrim($path, '/');
+        $base = realpath(self::baseDir());
+        $abs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
+        if ($abs !== false && $base !== false && strpos($abs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($abs)) {
+            return $abs;
+        }
+        // Backward compat: old selfies stored in storage/selfies
+        $oldBase = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies');
+        $oldAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
+        if ($oldAbs !== false && $oldBase !== false && strpos($oldAbs, $oldBase . DIRECTORY_SEPARATOR) === 0 && is_file($oldAbs)) {
+            return $oldAbs;
+        }
+        // Backward compat: uploads/selfie/ or bare relative under storage/selfies
+        $alt = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($path, '/')));
+        if ($alt !== false && is_file($alt)) {
+            return $alt;
+        }
+        return null;
+    }
+}

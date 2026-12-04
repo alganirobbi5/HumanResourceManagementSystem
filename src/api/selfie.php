@@ -279,9 +279,17 @@ if ($scope === 'admin') {
     }
 }
 
-$base = realpath(Config::SELFIE_STORAGE_DIR);
-$path = realpath(Config::SELFIE_STORAGE_DIR . '/' . str_replace(array('/', '\\'), DIRECTORY_SEPARATOR, $row['selfie_path']));
-if ($base === false || $path === false || strpos($path, $base . DIRECTORY_SEPARATOR) !== 0 || !is_file($path)) {
+require_once __DIR__ . '/../helper/UploadStorage.php';
+$path = UploadStorage::resolvePath($row['selfie_path']);
+if ($path === null || !is_file($path)) {
+    // backward compat: storage/selfies
+    $base = realpath(Config::SELFIE_STORAGE_DIR);
+    $legacy = realpath(Config::SELFIE_STORAGE_DIR . '/' . str_replace(array('/', '\\'), DIRECTORY_SEPARATOR, $row['selfie_path']));
+    if ($base !== false && $legacy !== false && strpos($legacy, $base . DIRECTORY_SEPARATOR) === 0 && is_file($legacy)) {
+        $path = $legacy;
+    }
+}
+if ($path === null || !is_file($path)) {
     Json::error('File foto tidak ditemukan', 404);
 }
 

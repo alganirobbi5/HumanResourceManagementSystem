@@ -105,21 +105,24 @@ function regFileUrl($path)
     if ($path === '' || strpos($path, 'data:') === 0) {
         return null;
     }
-    return '../../' . ltrim(str_replace('\\', '/', $path), '/');
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $url = UploadStorage::publicUrl($path);
+    return $url !== null ? $url : ('../../' . ltrim(str_replace('\\', '/', $path), '/'));
 }
 
 function regSafePath($path)
 {
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $resolved = UploadStorage::resolvePath($path);
+    if ($resolved !== null) {
+        return $resolved;
+    }
     $path = str_replace('\\', '/', (string)$path);
-    if (strpos($path, 'uploads/regulations/') !== 0 || strpos($path, '..') !== false) {
+    if ((strpos($path, 'uploads/regulations/') !== 0 && strpos($path, 'uploads/peraturan_perusahaan/') !== 0) || strpos($path, '..') !== false) {
         return null;
     }
     $file = realpath(__DIR__ . '/../../' . $path);
-    $dir = realpath(__DIR__ . '/../../uploads/regulations');
-    if ($file === false || $dir === false || strpos($file, $dir . DIRECTORY_SEPARATOR) !== 0) {
-        return null;
-    }
-    return $file;
+    return $file !== false ? $file : null;
 }
 
 function regMimeMap()
@@ -171,40 +174,12 @@ function regExtensionForMime($mime)
 
 function regStoreFileBytes($original, $bytes, $mimeHint = '')
 {
-    $original = basename((string)$original);
-    $bytes = (string)$bytes;
-    if ($original === '' || $bytes === '') {
-        throw new InvalidArgumentException('Berkas tidak valid', 422);
-    }
-    if (strlen($bytes) > 100 * 1024 * 1024) {
-        throw new InvalidArgumentException('Berkas terlalu besar (maksimal 100 MB)', 422);
-    }
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    $ext = preg_replace('/[^a-z0-9]/', '', $ext);
-    $dir = __DIR__ . '/../../uploads/regulations';
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-        throw new RuntimeException('Folder berkas tidak tersedia', 500);
-    }
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'regulation.' . $ext;
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
-    if (@file_put_contents($destination, $bytes) === false) {
-        throw new RuntimeException('Gagal menyimpan berkas', 500);
-    }
-    $mime = trim((string)$mimeHint);
-    if ($mime === '' || strpos($mime, '/') === false) {
-        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
-    }
-    if ($mime === '' || $mime === 'application/octet-stream') {
-        $mime = regMimeForExtension($ext);
-    }
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $stored = UploadStorage::storeBytes($original, $bytes, 'peraturan_perusahaan', $mimeHint, 100 * 1024 * 1024);
     return array(
-        'name' => $original,
-        'path' => 'uploads/regulations/' . $storedName,
-        'mime' => $mime
+        'name' => $stored['name'],
+        'path' => $stored['path'],
+        'mime' => $stored['mime']
     );
 }
 

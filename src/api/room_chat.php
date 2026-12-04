@@ -663,33 +663,16 @@ function chatGroupInfoPayload(PDO $pdo, $companyId, $currentUserId, $currentRole
     );
 }
 
-function chatSaveImageUpload($field, $dirRelative = 'uploads/chat')
+function chatSaveImageUpload($field, $dirRelative = 'uploads/room_chat')
 {
     if (!isset($_FILES[$field]) || !is_array($_FILES[$field])) return null;
     $file = $_FILES[$field];
     $err = (int)(isset($file['error']) ? $file['error'] : UPLOAD_ERR_NO_FILE);
     if ($err === UPLOAD_ERR_NO_FILE) return null;
     if ($err !== UPLOAD_ERR_OK) throw new InvalidArgumentException('Gagal mengunggah file', 422);
-    $original = isset($file['name']) ? basename((string)$file['name']) : '';
-    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if (!in_array($ext, array('jpg','jpeg','png','gif','webp'), true)) {
-        throw new InvalidArgumentException('Format avatar tidak didukung', 422);
-    }
-    if (!is_uploaded_file($tmp)) throw new InvalidArgumentException('Upload tidak valid', 422);
-    $bytes = @file_get_contents($tmp);
-    if ($bytes === false || strlen($bytes) > 5 * 1024 * 1024) {
-        throw new InvalidArgumentException('Ukuran avatar terlalu besar (maks 5MB)', 422);
-    }
-    $dir = __DIR__ . '/../../' . $dirRelative;
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-        throw new RuntimeException('Folder upload tidak tersedia', 500);
-    }
-    @chmod($dir, 0775);
-    $name = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
-    $dest = $dir . DIRECTORY_SEPARATOR . $name;
-    if (@file_put_contents($dest, $bytes) === false) throw new RuntimeException('Gagal menyimpan avatar', 500);
-    return $dirRelative . '/' . $name;
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $stored = UploadStorage::storeUploadedFile($file, 'room_chat', 5 * 1024 * 1024);
+    return $stored ? $stored['path'] : null;
 }
 
 function chatResolveAvatarUpload()
@@ -1064,48 +1047,12 @@ function chatExtensionForMime($mime)
 
 function chatStoreAttachmentBytes($original, $bytes, $mimeHint = '')
 {
-    $original = basename((string)$original);
-    $bytes = (string)$bytes;
-    if ($original === '' || $bytes === '') {
-        throw new InvalidArgumentException('Lampiran tidak valid', 422);
-    }
-    if (strlen($bytes) > 50 * 1024 * 1024) {
-        throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 50 MB)', 422);
-    }
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-    if ($ext === '') {
-        $hint = strtolower(trim((string)$mimeHint));
-        if (strpos($hint, '/') !== false) {
-            $inferred = chatExtensionForMime($hint);
-            if ($inferred !== '') $ext = $inferred;
-        }
-        if ($ext === '') $ext = 'bin';
-    }
-    $dir = __DIR__ . '/../../uploads/chat';
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-        throw new RuntimeException('Folder lampiran chat tidak tersedia', 500);
-    }
-    @chmod($dir, 0775);
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'attachment.' . $ext;
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
-    if (@file_put_contents($destination, $bytes) === false) {
-        throw new RuntimeException('Gagal menyimpan lampiran chat', 500);
-    }
-    $mime = trim((string)$mimeHint);
-    if ($mime === '' || strpos($mime, '/') === false) {
-        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
-    }
-    if ($mime === '' || $mime === 'application/octet-stream') {
-        $mime = chatMimeForExtension($ext);
-    }
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $stored = UploadStorage::storeBytes($original, $bytes, 'room_chat', $mimeHint, 50 * 1024 * 1024);
     return array(
-        'name' => $original,
-        'path' => 'uploads/chat/' . $storedName,
-        'mime' => $mime
+        'name' => $stored['name'],
+        'path' => $stored['path'],
+        'mime' => $stored['mime']
     );
 }
 

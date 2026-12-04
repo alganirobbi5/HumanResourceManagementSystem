@@ -104,21 +104,16 @@ function claimFileUrl($path)
     $path = (string)$path;
     if ($path === '') return null;
     if (strpos($path, 'data:') === 0) return $path;
-    return '../../' . ltrim(str_replace(chr(92), '/', $path), '/');
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $url = UploadStorage::publicUrl($path);
+    return $url !== null ? $url : ('../../' . ltrim(str_replace(chr(92), '/', $path), '/'));
 }
 
 function claimSafePath($path)
 {
-    $path = str_replace('\\', '/', (string)$path);
-    if (strpos($path, 'uploads/medical_claims/') !== 0 || strpos($path, '..') !== false) {
-        return null;
-    }
-    $file = realpath(__DIR__ . '/../../' . $path);
-    $dir = realpath(__DIR__ . '/../../uploads/medical_claims');
-    if ($file === false || $dir === false || strpos($file, $dir . DIRECTORY_SEPARATOR) !== 0) {
-        return null;
-    }
-    return $file;
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $resolved = UploadStorage::resolvePath($path);
+    return $resolved !== null ? $resolved : null;
 }
 
 function claimMimeMap()
@@ -150,57 +145,22 @@ function claimExtensionForMime($mime)
 
 function claimStoreFileBytes($original, $bytes, $mimeHint = '')
 {
-    $original = basename((string)$original);
-    $bytes = (string)$bytes;
-    if ($original === '' || $bytes === '') {
-        throw new InvalidArgumentException('Bukti tidak valid', 422);
-    }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('Bukti terlalu besar (maksimal 10 MB)', 422);
-    }
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    $ext = strtolower(pathinfo((string)$original, PATHINFO_EXTENSION));
     if (!in_array($ext, array_keys(claimMimeMap()), true)) {
         throw new InvalidArgumentException('Jenis bukti tidak didukung', 422);
     }
-    $baseDir = realpath(__DIR__ . '/../../');
-    if ($baseDir === false) $baseDir = dirname(dirname(__DIR__));
-    $dir = $baseDir . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'medical_claims';
-    if (!is_dir($dir)) { @mkdir($dir, 0775, true); }
-    if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
-    if (!is_dir($dir)) {
-        throw new RuntimeException('Folder bukti tidak tersedia: ' . $dir, 500);
-    }
-    @chmod($dir, 0775);
-    clearstatcache(true, $dir);
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'receipt.' . $ext;
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
-    $ok = @file_put_contents($destination, $bytes);
-    $relPath = 'uploads/medical_claims/' . $storedName;
-    if ($ok === false) {
-        // Fallback: simpan sebagai data URL di DB agar ajuan tetap tercatat walau filesystem VPS permission-denied.
-        $err = error_get_last();
-        $detail = $err && isset($err['message']) ? $err['message'] : 'unknown';
-        error_log('medical_claims upload fallback to DB: ' . $detail . ' dir=' . $dir);
-        $relPath = 'data:' . $mime . ';base64,' . base64_encode($bytes);
-    } else {
-        @chmod($destination, 0644);
-    }
     $mime = trim((string)$mimeHint);
-    if ($mime === '' || strpos($mime, '/') === false) {
-        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
-    }
     if ($mime === '' || $mime === 'application/octet-stream') {
         $mime = claimMimeForExtension($ext);
     }
-    return array(
-        'name' => $original,
-        'path' => $relPath,
-        'mime' => $mime
-    );
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    try {
+        $stored = UploadStorage::storeBytes($original, $bytes, 'medical_claim', $mime, 10 * 1024 * 1024);
+        return array('name' => $stored['name'], 'path' => $stored['path'], 'mime' => $stored['mime']);
+    } catch (Throwable $e) {
+        error_log('medical_claims upload fallback to DB: ' . $e->getMessage());
+        return array('name' => basename((string)$original), 'path' => 'data:' . $mime . ';base64,' . base64_encode((string)$bytes), 'mime' => $mime);
+    }
 }
 
 function claimSaveUploadedFile(array $file)

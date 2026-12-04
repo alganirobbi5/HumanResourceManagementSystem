@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 require_once __DIR__ . '/../common/DBConnection.php';
 header("Access-Control-Allow-Origin: *");
@@ -47,28 +47,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
+        require_once __DIR__ . '/../helper/UploadStorage.php';
         $pdo = DBConnection::pdo();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-        $identity = $username !== '' ? $username : 'emp' . $employee_id;
-        $safeIdentity = preg_replace('/[^a-zA-Z0-9_-]/', '_', $identity);
-        $file_name = "avatar_{$safeIdentity}_" . time() . ".jpg";
-
-        $target_dir = __DIR__ . '/../../uploads/';
-        $savedToDisk = false;
-
-        if (!is_dir($target_dir) && !@mkdir($target_dir, 0755, true) && !is_dir($target_dir)) {
-            // fallback ke data URL di bawah
-        }
-        if (is_dir($target_dir) && is_writable($target_dir)) {
-            $savedToDisk = move_uploaded_file($tmp, $target_dir . $file_name);
+        $stored = null;
+        try {
+            $stored = UploadStorage::storeUploadedFile($_FILES['avatar'], 'profil', 5 * 1024 * 1024);
+        } catch (Throwable $e) {
+            $stored = null;
         }
 
-        // Simpan avatar sebagai data URL di database agar tetap tersedia
-        // walaupun folder uploads tidak writable.
         $avatarValue = null;
-        if ($savedToDisk) {
-            $avatarValue = $file_name;
+        $file_name = '';
+        if ($stored && !empty($stored['path'])) {
+            $avatarValue = $stored['path'];
+            $file_name = basename($stored['path']);
         } else {
             $raw = @file_get_contents($tmp);
             if ($raw === false || $raw === '') {
@@ -76,11 +70,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 echo json_encode(["status" => "error", "message" => "Gagal membaca file avatar yang diunggah"]);
                 exit;
             }
-            $mime = function_exists('mime_content_type')
-                ? (string)@mime_content_type($tmp)
-                : 'image/jpeg';
+            $mime = function_exists('mime_content_type') ? (string)@mime_content_type($tmp) : 'image/jpeg';
             if ($mime === '') $mime = 'image/jpeg';
             $avatarValue = 'data:' . $mime . ';base64,' . base64_encode($raw);
+            $file_name = 'avatar_dataurl.jpg';
         }
 
         if ($employee_id !== '') {
@@ -103,3 +96,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 ?>
+

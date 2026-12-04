@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/DBConnection.php';
+require_once __DIR__ . '/../helper/UploadStorage.php';
 
 class HrisAttachments
 {
@@ -143,12 +144,17 @@ class HrisAttachments
         $out = array();
         foreach ($rows as $row) {
             $path = (string)$row['file_path'];
+            $publicUrl = UploadStorage::publicUrl($path);
+            if ($publicUrl === null) {
+                $publicUrl = rtrim((string)$urlPrefix, '/') . '/' . ltrim(str_replace('\\', '/', $path), '/');
+            }
             $out[] = array(
                 'id' => (int)$row['id'],
                 'namaFile' => (string)$row['file_name'],
                 'name' => (string)$row['file_name'],
                 'file_name' => (string)$row['file_name'],
-                'url' => rtrim((string)$urlPrefix, '/') . '/' . ltrim(str_replace('\\', '/', $path), '/'),
+                'url' => $publicUrl,
+                'file_url' => $publicUrl,
                 'path' => $path,
                 'mime' => (string)$row['file_mime'],
             );

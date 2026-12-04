@@ -37,13 +37,13 @@ class Auth
         }
     }
 
-    private static function tokenFromHeader()
+    private static function tokenFromRequest()
     {
         $header = '';
         if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
-            $header = $_SERVER['HTTP_AUTHORIZATION'];
+            $header = (string)$_SERVER['HTTP_AUTHORIZATION'];
         } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
-            $header = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+            $header = (string)$_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
         }
         if ($header === '' && function_exists('getallheaders')) {
             $allHeaders = getallheaders();
@@ -63,7 +63,20 @@ class Auth
             }
         }
         if (preg_match('/Bearer\s+(\S+)/', $header, $m)) {
-            return trim((string)$m[1]);
+            $token = trim((string)$m[1]);
+            if ($token !== '') {
+                return $token;
+            }
+        }
+        foreach (array($_POST, $_GET) as $source) {
+            if (!is_array($source)) {
+                continue;
+            }
+            foreach (array('token', 'api_token', 'access_token') as $key) {
+                if (isset($source[$key]) && trim((string)$source[$key]) !== '') {
+                    return trim((string)$source[$key]);
+                }
+            }
         }
         return null;
     }
@@ -250,7 +263,7 @@ class Auth
 
     /** Identitas dari sesi web atau header Authorization: Bearer (untuk mobile nanti). */
     public static function identify()
-{
+    {
     if (self::$resolved) {
         return self::$profile;
     }
@@ -258,7 +271,7 @@ class Auth
     self::start();
 
     $userId = null;
-    $bearerToken = self::tokenFromHeader();
+    $bearerToken = self::tokenFromRequest();
     if ($bearerToken !== null) {
         $userId = self::findUserIdByToken($bearerToken);
         if ($userId !== null) {
@@ -268,6 +281,11 @@ class Auth
 
     if (!$userId && !empty($_SESSION['user_id'])) {
         $userId = (int)$_SESSION['user_id'];
+    }
+
+    // Lepas session lock sesegera mungkin agar request Web paralel tidak menggantung.
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        @session_write_close();
     }
 
     if (!$userId && !empty($_SESSION['admin_name'])) {
@@ -490,7 +508,7 @@ class Auth
     {
         $u = self::identify();
         if (!$u) {
-            Json::error('Sesi login berakhir, silakan login kembali', 401);
+            Json::error('Sesi berakhir, silakan login ulang', 401, array('status' => false, 'code' => 'UNAUTHENTICATED'));
         }
         return $u;
     }

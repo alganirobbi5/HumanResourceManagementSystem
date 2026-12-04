@@ -305,43 +305,13 @@ function ticketExtensionForMime($mime)
 
 function ticketStoreAttachmentBytes($original, $bytes, $mimeHint = '')
 {
-    $original = basename((string)$original);
-    $bytes = (string)$bytes;
-    if ($original === '' || $bytes === '') {
-        throw new InvalidArgumentException('Lampiran tidak valid', 422);
-    }
-    if (strlen($bytes) > 10 * 1024 * 1024) {
-        throw new InvalidArgumentException('Lampiran terlalu besar (maksimal 10 MB)', 422);
-    }
-    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    $ext = strtolower(pathinfo((string)$original, PATHINFO_EXTENSION));
     if (!in_array($ext, array_keys(ticketMimeMap()), true)) {
         throw new InvalidArgumentException('Jenis lampiran tidak didukung (PDF, JPG, PNG, WEBP, DOC, DOCX, MP4)', 422);
     }
-    $dir = __DIR__ . '/../../uploads/hr_tickets';
-    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-        throw new RuntimeException('Folder lampiran tidak tersedia', 500);
-    }
-    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $original);
-    if ($safeName === '' || $safeName === '.' || $safeName === '..') {
-        $safeName = 'attachment.' . $ext;
-    }
-    $storedName = date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '_' . $safeName;
-    $destination = $dir . DIRECTORY_SEPARATOR . $storedName;
-    if (@file_put_contents($destination, $bytes) === false) {
-        throw new RuntimeException('Gagal menyimpan lampiran', 500);
-    }
-    $mime = trim((string)$mimeHint);
-    if ($mime === '' || strpos($mime, '/') === false) {
-        $mime = function_exists('mime_content_type') ? (string)@mime_content_type($destination) : '';
-    }
-    if ($mime === '' || $mime === 'application/octet-stream') {
-        $mime = ticketMimeForExtension($ext);
-    }
-    return array(
-        'name' => $original,
-        'path' => 'uploads/hr_tickets/' . $storedName,
-        'mime' => $mime
-    );
+    require_once __DIR__ . '/../helper/UploadStorage.php';
+    $stored = UploadStorage::storeBytes($original, $bytes, 'tiket_hr', $mimeHint, 10 * 1024 * 1024);
+    return array('name' => $stored['name'], 'path' => $stored['path'], 'mime' => $stored['mime']);
 }
 
 function ticketSaveAttachment(array $file)

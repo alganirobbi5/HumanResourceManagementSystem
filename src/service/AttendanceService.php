@@ -589,21 +589,36 @@ class AttendanceService
         }
 
         $extMap = array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp');
-        $relativeDir = ($scope !== '' ? rtrim($scope, '/') . '/' : '') . $tanggal . '/' . (int)$employeeId;
-        $absoluteDir = rtrim(Config::SELFIE_STORAGE_DIR, '/\\') . '/' .
-            str_replace('/', DIRECTORY_SEPARATOR, $relativeDir);
-        if ((!is_dir($absoluteDir) && !mkdir($absoluteDir, 0755, true)) || !is_dir($absoluteDir)) {
-            return null;
-        }
+        $ext = isset($extMap[$mime]) ? $extMap[$mime] : 'jpg';
+        $filename = $prefix . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+        $relativeDir = 'uploads/absensi' . ($scope !== '' ? '/' . trim($scope, '/') : '') . '/' . $tanggal . '/' . (int)$employeeId;
 
-        $filename = $prefix . '_' . uniqid('', true) . '.' . $extMap[$mime];
-        $absolutePath = $absoluteDir . DIRECTORY_SEPARATOR . $filename;
-        if (file_put_contents($absolutePath, $bytes) === false) {
-            return null;
+        require_once __DIR__ . '/../helper/UploadStorage.php';
+        try {
+            UploadStorage::ensureDir($relativeDir);
+            $base = UploadStorage::baseDir();
+            $absDir = $base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeDir);
+            $absolutePath = $absDir . DIRECTORY_SEPARATOR . $filename;
+            if (@file_put_contents($absolutePath, $bytes) === false) {
+                return null;
+            }
+            @chmod($absolutePath, 0644);
+            return array('path' => $relativeDir . '/' . $filename, 'mime_type' => $mime);
+        } catch (Throwable $e) {
+            error_log('[AttendanceService] storeSelfie: ' . $e->getMessage());
+            // fallback lama
+            $legacyDir = ($scope !== '' ? rtrim($scope, '/') . '/' : '') . $tanggal . '/' . (int)$employeeId;
+            $absoluteDir = rtrim(Config::SELFIE_STORAGE_DIR, '/\\') . '/' . str_replace('/', DIRECTORY_SEPARATOR, $legacyDir);
+            if ((!is_dir($absoluteDir) && !@mkdir($absoluteDir, 0755, true)) || !is_dir($absoluteDir)) {
+                return null;
+            }
+            $absolutePath = $absoluteDir . DIRECTORY_SEPARATOR . $filename;
+            if (@file_put_contents($absolutePath, $bytes) === false) {
+                return null;
+            }
+            @chmod($absolutePath, 0644);
+            return array('path' => $legacyDir . '/' . $filename, 'mime_type' => $mime);
         }
-        @chmod($absolutePath, 0644);
-
-        return array('path' => $relativeDir . '/' . $filename, 'mime_type' => $mime);
     }
 
     /**
