@@ -607,10 +607,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
     } catch (RuntimeException $e) {
+        error_log('performance_management.php runtime: ' . $e->getMessage());
         Json::error($e->getMessage(), 500);
     } catch (PDOException $e) {
         error_log('performance_management.php PDO: ' . $e->getMessage());
-        Json::error('Gagal memproses pengajuan performance', 500);
+        Json::error('Gagal memproses pengajuan performance: ' . $e->getMessage(), 500);
+    } catch (Throwable $e) {
+        error_log('performance_management.php throwable: ' . $e->getMessage());
+        Json::error('Gagal memproses pengajuan performance: ' . $e->getMessage(), 500);
     }
 }
 
