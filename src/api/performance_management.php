@@ -24,8 +24,13 @@ $companyKeyValue = $companyId !== null ? (int)$companyId : 0;
 $userId = (int)Auth::userId();
 $employeeId = Auth::employeeId();
 $isHr = Auth::canApprove() || Auth::isSuperAdmin();
-$pdo = DBConnection::pdo();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+try {
+    $pdo = DBConnection::pdo();
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+} catch (Throwable $e) {
+    error_log('performance_management.php db: ' . $e->getMessage());
+    Json::error('Koneksi database gagal', 500);
+}
 
 function perfStatuses()
 {
@@ -75,9 +80,9 @@ function perfEnsureSchema(PDO $pdo)
     try {
         $pdo->exec('CREATE TABLE IF NOT EXISTS performance_submissions (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            company_id INT NOT NULL,
-            employee_id INT NOT NULL,
-            atasan_tujuan_id INT NOT NULL,
+            company_id INT NOT NULL DEFAULT 0,
+            employee_id INT NOT NULL DEFAULT 0,
+            atasan_tujuan_id INT NOT NULL DEFAULT 0,
             periode VARCHAR(50) NOT NULL DEFAULT "",
             period_label VARCHAR(100) NOT NULL DEFAULT "",
             judul VARCHAR(255) NOT NULL DEFAULT "",
@@ -87,8 +92,8 @@ function perfEnsureSchema(PDO $pdo)
             file_path VARCHAR(500) NULL,
             file_name VARCHAR(255) NULL,
             attachments_json TEXT NULL,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            created_at DATETIME NULL DEFAULT NULL,
+            updated_at DATETIME NULL DEFAULT NULL,
             KEY idx_performance_submissions_company_employee (company_id, employee_id),
             KEY idx_performance_submissions_status (status),
             KEY idx_performance_submissions_atasan (atasan_tujuan_id)
@@ -96,9 +101,9 @@ function perfEnsureSchema(PDO $pdo)
         $pdo->exec('CREATE TABLE IF NOT EXISTS performance_comments (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
             submission_id INT NOT NULL,
-            user_id INT NOT NULL,
+            user_id INT NOT NULL DEFAULT 0,
             komentar TEXT NOT NULL,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_at DATETIME NULL DEFAULT NULL,
             KEY idx_performance_comments_submission (submission_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
         try { $pdo->exec("ALTER TABLE performance_comments MODIFY COLUMN user_id INT NOT NULL DEFAULT 0"); } catch (Throwable $e) { }
@@ -548,10 +553,9 @@ function perfResolveFiles(array $body)
     return $files;
 }
 
-perfEnsureSchema($pdo);
-
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
+        perfEnsureSchema($pdo);
         $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : '';
         $sql = perfSelect() . ' WHERE ps.company_id = ?';
         $params = array($companyKeyValue);
@@ -616,6 +620,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = isset($body['action']) ? strtolower(trim((string)$body['action'])) : '';
 
     try {
+        perfEnsureSchema($pdo);
         if ($action === 'create') {
             $targetEmployeeId = $isHr && isset($body['employee_id']) && (int)$body['employee_id'] > 0
                 ? (int)$body['employee_id']
