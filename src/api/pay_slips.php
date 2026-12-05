@@ -395,14 +395,89 @@ function paySlipFetchRow(PDO $pdo, $id, $companyId)
     return $row === false ? null : $row;
 }
 
+function paySlipAllowedImage()
+{
+    return array(
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+    );
+}
+
+function paySlipDetectMime($bytes)
+{
+    $bytes = (string)$bytes;
+    if ($bytes === '') {
+        return '';
+    }
+    if (class_exists('finfo')) {
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        if ($finfo) {
+            $mime = (string)@$finfo->buffer($bytes);
+            if ($mime !== '') {
+                return strtolower(trim($mime));
+            }
+        }
+    }
+    if (function_exists('getimagesizefromstring')) {
+        $info = @getimagesizefromstring($bytes);
+        if (is_array($info) && isset($info['mime'])) {
+            return strtolower(trim((string)$info['mime']));
+        }
+    }
+    return '';
+}
+
+function paySlipAssertAllowedImage($original, $bytes, $mimeHint = '')
+{
+    $name = basename((string)$original);
+    $ext = strtolower((string)pathinfo($name, PATHINFO_EXTENSION));
+    $allowed = paySlipAllowedImage();
+    $mime = strtolower(trim((string)$mimeHint));
+    $detected = paySlipDetectMime($bytes);
+
+    if (!isset($allowed[$ext])) {
+        throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+    }
+    $expectedMime = $allowed[$ext];
+    $allowedMimes = array('image/jpeg', 'image/png');
+    if ($mime !== '' && !in_array($mime, $allowedMimes, true)) {
+        throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+    }
+    if ($detected === '' || !in_array($detected, $allowedMimes, true)) {
+        throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+    }
+    // Tolak mismatch ekstensi-konten (mis. PNG diberi nama .jpg atau file palsu)
+    if (($ext === 'png' && $detected !== 'image/png') || (($ext === 'jpg' || $ext === 'jpeg') && $detected !== 'image/jpeg')) {
+        throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+    }
+    if ($mime !== '' && $mime !== $detected) {
+        // izinkan jpeg/jpg alias dari client, tapi tetap harus sama kelas image nyata
+        $mimeNorm = ($mime === 'image/jpg') ? 'image/jpeg' : $mime;
+        $detNorm = ($detected === 'image/jpg') ? 'image/jpeg' : $detected;
+        if ($mimeNorm !== $detNorm) {
+            throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+        }
+    }
+    // Validasi struktur gambar nyata
+    if (function_exists('getimagesizefromstring')) {
+        $img = @getimagesizefromstring((string)$bytes);
+        if (!is_array($img) || empty($img[0]) || empty($img[1])) {
+            throw new InvalidArgumentException('Format file tidak didukung. Silakan unggah file JPG, JPEG, atau PNG.', 422);
+        }
+    }
+    return $expectedMime;
+}
+
 function paySlipStoreFileBytes($original, $bytes, $mimeHint = '')
 {
     require_once __DIR__ . '/../helper/UploadStorage.php';
-    $stored = UploadStorage::storeBytes($original, $bytes, 'pay_slip', $mimeHint, 100 * 1024 * 1024);
+    $safeMime = paySlipAssertAllowedImage($original, $bytes, $mimeHint);
+    $stored = UploadStorage::storeBytes($original, $bytes, 'pay_slip', $safeMime, 100 * 1024 * 1024);
     return array(
         'name' => $stored['name'],
         'path' => $stored['path'],
-        'mime' => $stored['mime'] !== '' ? $stored['mime'] : 'application/octet-stream'
+        'mime' => $stored['mime'] !== '' ? $stored['mime'] : $safeMime
     );
 }
 
