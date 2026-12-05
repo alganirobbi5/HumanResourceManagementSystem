@@ -4,17 +4,49 @@ class UploadStorage
 {
     private static $featureDirs = array(
         'pengumuman' => 'uploads/pengumuman',
+        'announcement' => 'uploads/pengumuman',
+        'announcements' => 'uploads/pengumuman',
+        'notice' => 'uploads/pengumuman',
+        'notices' => 'uploads/pengumuman',
+
         'absensi' => 'uploads/absensi',
+        'attendance' => 'uploads/absensi',
+        'selfie' => 'uploads/absensi',
+
         'room_chat' => 'uploads/room_chat',
+        'chat' => 'uploads/room_chat',
+
         'cuti' => 'uploads/cuti',
+        'leave' => 'uploads/cuti',
+
         'izin_keluar' => 'uploads/izin_keluar',
-        'medical_claim' => 'uploads/medical_claim',
+        'izin' => 'uploads/izin_keluar',
+
+        'medical_claims' => 'uploads/medical_claims',
+        'medical_claim' => 'uploads/medical_claims',
+        'klaim_medis' => 'uploads/medical_claims',
+
         'performance' => 'uploads/performance',
+        'performance_management' => 'uploads/performance',
+
         'tiket_hr' => 'uploads/tiket_hr',
+        'hr_ticket' => 'uploads/tiket_hr',
+        'hr_tickets' => 'uploads/tiket_hr',
+
         'peraturan_perusahaan' => 'uploads/peraturan_perusahaan',
-        'pay_slip' => 'uploads/pay_slip',
+        'company_regulations' => 'uploads/peraturan_perusahaan',
+        'regulations' => 'uploads/peraturan_perusahaan',
+
+        'slip_gaji' => 'uploads/slip_gaji',
+        'pay_slip' => 'uploads/slip_gaji',
+        'pay_slips' => 'uploads/slip_gaji',
+
         'profil' => 'uploads/profil',
+        'profile' => 'uploads/profil',
+        'avatar' => 'uploads/profil',
+
         'perusahaan' => 'uploads/perusahaan',
+        'company' => 'uploads/perusahaan',
     );
 
     public static function baseDir()
@@ -28,7 +60,18 @@ class UploadStorage
         $relative = isset(self::$featureDirs[$feature])
             ? self::$featureDirs[$feature]
             : ('uploads/' . $feature);
+        self::ensureDir($relative);
         return $relative;
+    }
+
+    public static function ensureFeatureDirs()
+    {
+        $dirs = array_values(array_unique(array_values(self::$featureDirs)));
+        sort($dirs);
+        foreach ($dirs as $dir) {
+            self::ensureDir($dir);
+        }
+        return $dirs;
     }
 
     private static function sanitizeFeature($feature)
@@ -80,6 +123,22 @@ class UploadStorage
         return $ext !== '' ? ($prefix . '_' . $base . '.' . $ext) : ($prefix . '_' . $base);
     }
 
+    private static function appBaseUrl()
+    {
+        $host = isset($_SERVER['HTTP_HOST']) ? trim((string)$_SERVER['HTTP_HOST']) : '';
+        if ($host !== '') {
+            $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+                || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
+            $scheme = $https ? 'https' : 'http';
+            $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string)$_SERVER['SCRIPT_NAME']) : '';
+            $pos = strpos($script, '/src/api/');
+            $prefix = $pos !== false ? substr($script, 0, $pos) : '/HRM';
+            $prefix = '/' . ltrim((string)$prefix, '/');
+            return $scheme . '://' . $host . rtrim($prefix, '/');
+        }
+        return 'https://hris.deswaintegragroup.id/HRM';
+    }
+
     public static function normalizeAttachmentUrl($path)
     {
         $path = trim(str_replace('\\', '/', (string)$path));
@@ -87,7 +146,7 @@ class UploadStorage
             return null;
         }
         if (preg_match('/^https?:\/\//i', $path)) {
-            $path = preg_replace('#^https?://[^/]+(?::\d+)?/HRM/#i', 'https://hris.deswaintegragroup.id/HRM/', $path);
+            $path = preg_replace('#^https?://[^/]+(?::\d+)?/HRM/#i', self::appBaseUrl() . '/', $path);
             return $path;
         }
         $path = preg_replace('#^/var/www/html/HRM/?#i', '', $path);
@@ -100,7 +159,7 @@ class UploadStorage
         if ($path === '') {
             return null;
         }
-        return 'https://hris.deswaintegragroup.id/HRM/' . ltrim($path, '/');
+        return self::appBaseUrl() . '/' . ltrim($path, '/');
     }
 
     public static function publicUrl($path)
@@ -117,7 +176,7 @@ class UploadStorage
             return $path;
         }
         $path = ltrim($path, '/');
-        return 'https://hris.deswaintegragroup.id/HRM/' . $path;
+        return self::appBaseUrl() . '/' . $path;
     }
 
     public static function storeUploadedFile(array $file, $feature, $maxBytes = 52428800)
@@ -251,13 +310,30 @@ class UploadStorage
         if ($abs !== false && $base !== false && strpos($abs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($abs)) {
             return $abs;
         }
+
         // Backward compat: old selfies stored in storage/selfies
         $oldBase = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies');
         $oldAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
         if ($oldAbs !== false && $oldBase !== false && strpos($oldAbs, $oldBase . DIRECTORY_SEPARATOR) === 0 && is_file($oldAbs)) {
             return $oldAbs;
         }
-        // Backward compat: uploads/selfie/ or bare relative under storage/selfies
+
+        // Backward compat: legacy upload folders renamed to standardized feature folders.
+        $legacyMap = array(
+            'uploads/medical_claim/' => 'uploads/medical_claims/',
+            'uploads/pay_slip/' => 'uploads/slip_gaji/',
+            'uploads/regulations/' => 'uploads/peraturan_perusahaan/',
+        );
+        foreach ($legacyMap as $from => $to) {
+            if (strpos($path, $from) === 0) {
+                $mapped = $to . substr($path, strlen($from));
+                $mappedAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $mapped));
+                if ($mappedAbs !== false && $base !== false && strpos($mappedAbs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($mappedAbs)) {
+                    return $mappedAbs;
+                }
+            }
+        }
+
         $alt = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($path, '/')));
         if ($alt !== false && is_file($alt)) {
             return $alt;
