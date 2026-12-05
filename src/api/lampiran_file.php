@@ -29,10 +29,57 @@ if ($file === false || $root === false || strpos($file, $root . DIRECTORY_SEPARA
     exit;
 }
 
+$size = filesize($file);
 $mime = function_exists('mime_content_type') ? mime_content_type($file) : false;
-header('Content-Type: ' . ($mime ?: 'application/octet-stream'));
-header('Content-Length: ' . (string)filesize($file));
+$mime = $mime ?: 'application/octet-stream';
+$start = 0;
+$end = $size > 0 ? $size - 1 : 0;
+$status = 200;
+
+if (isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=\s*(\d*)-(\d*)/i', (string)$_SERVER['HTTP_RANGE'], $m)) {
+    if ($m[1] !== '') {
+        $start = (int)$m[1];
+    }
+    if ($m[2] !== '') {
+        $end = (int)$m[2];
+    } elseif ($m[1] !== '') {
+        $end = $size - 1;
+    }
+    if ($start > $end || $start >= $size) {
+        header('Content-Range: bytes */' . $size);
+        http_response_code(416);
+        exit;
+    }
+    if ($end >= $size) $end = $size - 1;
+    $status = 206;
+}
+
+$length = ($end - $start) + 1;
+http_response_code($status);
+header('Content-Type: ' . $mime);
+header('Content-Length: ' . (string)$length);
 header('Cache-Control: public, max-age=86400');
 header('Accept-Ranges: bytes');
-readfile($file);
+if ($status === 206) {
+    header('Content-Range: bytes ' . $start . '-' . $end . '/' . $size);
+}
+
+$fp = fopen($file, 'rb');
+if ($fp === false) {
+    http_response_code(500);
+    exit;
+}
+if ($start > 0) {
+    fseek($fp, $start);
+}
+$remaining = $length;
+while ($remaining > 0 && !feof($fp)) {
+    $chunk = fread($fp, min(8192, $remaining));
+    if ($chunk === false || $chunk === '') break;
+    echo $chunk;
+    $remaining -= strlen($chunk);
+    if (function_exists('ob_flush')) @ob_flush();
+    flush();
+}
+fclose($fp);
 exit;
