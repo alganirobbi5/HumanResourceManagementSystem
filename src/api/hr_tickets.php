@@ -709,6 +709,34 @@ try {
         ));
     }
 
+    if ($action === 'mark_read' || $action === 'read' || $action === 'seen') {
+        $ticketId = isset($body['id']) ? (int)$body['id'] : (isset($body['ticket_id']) ? (int)$body['ticket_id'] : 0);
+        if ($ticketId <= 0) {
+            Json::error('id wajib diisi', 422);
+        }
+        $ticket = ticketFetchRawRow($pdo, $ticketId, $companyKeyValue);
+        if (!$ticket) {
+            Json::error('Pengajuan administrasi tidak ditemukan', 404);
+        }
+        $ownerEmployeeId = isset($ticket['employee_id']) ? (int)$ticket['employee_id'] : 0;
+        $ownerUserId = isset($ticket['user_id']) ? (int)$ticket['user_id'] : 0;
+        $isOwner = ($employeeId > 0 && $ownerEmployeeId > 0 && $ownerEmployeeId === $employeeId)
+            || ($userId > 0 && $ownerUserId > 0 && $ownerUserId === $userId);
+        if (!$isHr && !$isOwner) {
+            Json::error('Akses ditolak', 403);
+        }
+
+        $stmt = $pdo->prepare(
+            'UPDATE hr_tickets
+             SET status = ?, pipeline_status = ?, updated_at = NOW()
+             WHERE id = ? AND company_id = ?'
+        );
+        $stmt->execute(array('read', 'read', $ticketId, $companyKeyValue));
+
+        $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+        Json::ok('Surat ditandai sudah dilihat', array('data' => $row, 'ticket' => $row));
+    }
+
     if ($action === 'attach') {
         $ticketId = isset($body['id']) ? (int)$body['id'] : (isset($body['ticket_id']) ? (int)$body['ticket_id'] : 0);
         if ($ticketId <= 0) Json::error('ticket_id wajib diisi', 422);
