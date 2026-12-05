@@ -101,6 +101,8 @@ function perfEnsureSchema(PDO $pdo)
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             KEY idx_performance_comments_submission (submission_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+        try { $pdo->exec("ALTER TABLE performance_comments MODIFY COLUMN user_id INT NOT NULL DEFAULT 0"); } catch (Throwable $e) { }
+        try { perfEnsureColumn($pdo, 'user_id', 'INT NOT NULL DEFAULT 0'); } catch (Throwable $e) { }
     } catch (Throwable $e) {
         error_log('performance_management.php schema: ' . $e->getMessage());
     }
@@ -207,25 +209,40 @@ function perfComments(PDO $pdo, array $ids)
     if (!$ids) {
         return $map;
     }
-    $sql = 'SELECT c.id, c.submission_id, c.komentar, c.created_at,
-                   COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS author_name
-            FROM performance_comments c
-            LEFT JOIN users u ON u.id = c.user_id
-            LEFT JOIN employees e ON e.id = u.employee_id
-            WHERE c.submission_id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')
-            ORDER BY c.created_at ASC, c.id ASC';
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($ids);
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    try {
+        $sql = 'SELECT c.id, c.submission_id, c.komentar, c.created_at,
+                       COALESCE(NULLIF(CONCAT_WS(" ", e.first_name, e.last_name), ""), u.username) AS author_name
+                FROM performance_comments c
+                LEFT JOIN users u ON u.id = c.user_id
+                LEFT JOIN employees e ON e.id = u.employee_id
+                WHERE c.submission_id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')
+                ORDER BY c.created_at ASC, c.id ASC';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($ids);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        try {
+            $sql = 'SELECT id, submission_id, komentar, created_at, "" AS author_name
+                    FROM performance_comments
+                    WHERE submission_id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')
+                    ORDER BY created_at ASC, id ASC';
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($ids);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e2) {
+            return $map;
+        }
+    }
+    foreach ($rows as $row) {
         $submissionId = (int)$row['submission_id'];
         if (!isset($map[$submissionId])) {
             $map[$submissionId] = array();
         }
         $map[$submissionId][] = array(
             'id' => (int)$row['id'],
-            'komentar' => (string)$row['komentar'],
-            'created_at' => $row['created_at'],
-            'author_name' => $row['author_name'] !== null ? (string)$row['author_name'] : ''
+            'komentar' => (string)(isset($row['komentar']) ? $row['komentar'] : ''),
+            'created_at' => isset($row['created_at']) ? $row['created_at'] : null,
+            'author_name' => isset($row['author_name']) && $row['author_name'] !== null ? (string)$row['author_name'] : ''
         );
     }
     return $map;
@@ -570,15 +587,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         foreach ($rows as $row) {
             $ids[] = (int)$row['id'];
         }
-        $commentsById = perfComments($pdo, $ids);
+        $commentsById = array();
+        try {
+            $commentsById = perfComments($pdo, $ids);
+        } catch (Throwable $e) {
+            error_log('performance_management.php comments: ' . $e->getMessage());
+            $commentsById = array();
+        }
         $data = array();
         foreach ($rows as $row) {
             $id = (int)$row['id'];
-            $data[] = perfPrepareRow($row, $userId, isset($commentsById[$id]) ? $commentsById[$id] : array(), $pdo);
+            $rowComments = isset($commentsById[$id]) && is_array($commentsById[$id]) ? $commentsById[$id] : array();
+            try {
+                $data[] = perfPrepareRow($row, $userId, $rowComments, $pdo);
+            } catch (Throwable $e) {
+                error_log('performance_management.php row: ' . $e->getMessage());
+            }
         }
         Json::ok('OK', array('data' => $data));
-    } catch (PDOException $e) {
-        Json::error('Gagal memuat pengajuan performance', 500);
+    } catch (Throwable $e) {
+        error_log('performance_management.php GET: ' . $e->getMessage());
+        Json::error('Gagal memuat pengajuan performance: ' . $e->getMessage(), 500);
     }
 }
 
