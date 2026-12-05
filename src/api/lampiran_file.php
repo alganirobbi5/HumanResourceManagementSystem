@@ -30,7 +30,16 @@ if ($file === false || $root === false || strpos($file, $root . DIRECTORY_SEPARA
 }
 
 $size = filesize($file);
-$mime = function_exists('mime_content_type') ? mime_content_type($file) : false;
+$ext = strtolower((string)pathinfo($file, PATHINFO_EXTENSION));
+$mimeMap = array(
+  'pdf'=>'application/pdf','doc'=>'application/msword','docx'=>'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'xls'=>'application/vnd.ms-excel','xlsx'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'ppt'=>'application/vnd.ms-powerpoint','pptx'=>'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'png'=>'image/png','jpg'=>'image/jpeg','jpeg'=>'image/jpeg','webp'=>'image/webp','gif'=>'image/gif','bmp'=>'image/bmp','heic'=>'image/heic','svg'=>'image/svg+xml',
+  'txt'=>'text/plain','csv'=>'text/csv','rtf'=>'application/rtf','json'=>'application/json','xml'=>'application/xml',
+  'mp4'=>'video/mp4','m4v'=>'video/x-m4v','mov'=>'video/quicktime','webm'=>'video/webm','mkv'=>'video/x-matroska','avi'=>'video/x-msvideo','3gp'=>'video/3gpp','mpg'=>'video/mpeg','mpeg'=>'video/mpeg','ogg'=>'video/ogg'
+);
+$mime = isset($mimeMap[$ext]) ? $mimeMap[$ext] : (function_exists('mime_content_type') ? mime_content_type($file) : false);
 $mime = $mime ?: 'application/octet-stream';
 $start = 0;
 $end = $size > 0 ? $size - 1 : 0;
