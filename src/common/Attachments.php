@@ -144,9 +144,10 @@ class HrisAttachments
         $out = array();
         foreach ($rows as $row) {
             $path = (string)$row['file_path'];
-            $publicUrl = UploadStorage::publicUrl($path);
+            $isDataUrl = strpos($path, 'data:') === 0;
+            $publicUrl = $isDataUrl ? $path : UploadStorage::publicUrl($path);
             if ($publicUrl === null) {
-                $publicUrl = rtrim((string)$urlPrefix, '/') . '/' . ltrim(str_replace('\\', '/', $path), '/');
+                continue;
             }
             $out[] = array(
                 'id' => (int)$row['id'],
@@ -155,8 +156,8 @@ class HrisAttachments
                 'file_name' => (string)$row['file_name'],
                 'url' => $publicUrl,
                 'file_url' => $publicUrl,
-                'path' => $path,
-                'file_path' => $path,
+                'path' => $isDataUrl ? '' : $path,
+                'file_path' => $isDataUrl ? '' : $path,
                 'mime' => (string)$row['file_mime'],
                 'file_mime' => (string)$row['file_mime'],
             );

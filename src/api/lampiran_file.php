@@ -1,9 +1,8 @@
 <?php
 
 header("Access-Control-Allow-Origin: *");
-header("Content-Type: application/octet-stream");
 header("Access-Control-Allow-Methods: GET, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Authorization, X-Requested-With, Accept, Origin");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Authorization, X-Requested-With, Accept, Origin, Range");
 
 if (isset($_SERVER['REQUEST_METHOD']) && strtoupper((string)$_SERVER['REQUEST_METHOD']) === 'OPTIONS') {
     http_response_code(200);
@@ -14,7 +13,7 @@ require_once __DIR__ . '/../common/DBConnection.php';
 
 $path = isset($_GET['path']) ? trim((string)$_GET['path']) : '';
 $path = str_replace('\\', '/', $path);
-$path = preg_replace('#^/+', '', $path);
+$path = preg_replace('#^/+#', '', $path);
 if ($path === '' || strpos($path, '..') !== false || strpos($path, 'uploads/') !== 0) {
     http_response_code(404);
     exit;
@@ -29,7 +28,7 @@ if ($file === false || $root === false || strpos($file, $root . DIRECTORY_SEPARA
     exit;
 }
 
-$size = filesize($file);
+$size = (int)filesize($file);
 $ext = strtolower((string)pathinfo($file, PATHINFO_EXTENSION));
 $mimeMap = array(
   'pdf'=>'application/pdf','doc'=>'application/msword','docx'=>'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -39,27 +38,47 @@ $mimeMap = array(
   'txt'=>'text/plain','csv'=>'text/csv','rtf'=>'application/rtf','json'=>'application/json','xml'=>'application/xml',
   'mp4'=>'video/mp4','m4v'=>'video/x-m4v','mov'=>'video/quicktime','webm'=>'video/webm','mkv'=>'video/x-matroska','avi'=>'video/x-msvideo','3gp'=>'video/3gpp','mpg'=>'video/mpeg','mpeg'=>'video/mpeg','ogg'=>'video/ogg'
 );
-$mime = isset($mimeMap[$ext]) ? $mimeMap[$ext] : (function_exists('mime_content_type') ? mime_content_type($file) : false);
-$mime = $mime ?: 'application/octet-stream';
+$mime = isset($mimeMap[$ext]) ? $mimeMap[$ext] : '';
+if ($mime === '') {
+    $detected = function_exists('mime_content_type') ? (string)@mime_content_type($file) : '';
+    $mime = $detected !== '' ? $detected : 'application/octet-stream';
+}
+
+$rawName = isset($_GET['name']) ? trim((string)$_GET['name']) : '';
+$safeName = $rawName !== '' ? basename($rawName) : basename($file);
+$safeName = preg_replace('/[\x00-\x1F\x7F]/u', '_', $safeName);
+if ($safeName === '' || $safeName === '.' || $safeName === '..') {
+    $safeName = 'lampiran';
+}
+$disposition = (strpos($mime, 'image/') === 0 || strpos($mime, 'video/') === 0) ? 'inline' : 'attachment';
+if ($safeName !== '') {
+    header('Content-Disposition: ' . $disposition . '; filename="' . str_replace(array('"', "\r", "\n"), '', $safeName) . '"; filename*=UTF-8\'\'' . rawurlencode($safeName));
+}
+
 $start = 0;
 $end = $size > 0 ? $size - 1 : 0;
 $status = 200;
 
-if (isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=\s*(\d*)-(\d*)/i', (string)$_SERVER['HTTP_RANGE'], $m)) {
-    if ($m[1] !== '') {
-        $start = (int)$m[1];
-    }
-    if ($m[2] !== '') {
-        $end = (int)$m[2];
-    } elseif ($m[1] !== '') {
+if ($size > 0 && isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=\s*(\d*)-(\d*)/i', (string)$_SERVER['HTTP_RANGE'], $m)) {
+    if ($m[1] === '' && $m[2] !== '') {
+        $suffix = (int)$m[2];
+        if ($suffix <= 0) {
+            header('Content-Range: bytes */' . $size);
+            http_response_code(416);
+            exit;
+        }
+        $start = max(0, $size - $suffix);
         $end = $size - 1;
+    } else {
+        $start = (int)$m[1];
+        $end = ($m[2] !== '') ? (int)$m[2] : $size - 1;
+        if ($end >= $size) $end = $size - 1;
     }
-    if ($start > $end || $start >= $size) {
+    if ($start > $end || $start >= $size || $start < 0) {
         header('Content-Range: bytes */' . $size);
         http_response_code(416);
         exit;
     }
-    if ($end >= $size) $end = $size - 1;
     $status = 206;
 }
 
@@ -67,7 +86,9 @@ $length = ($end - $start) + 1;
 http_response_code($status);
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . (string)$length);
-header('Cache-Control: public, max-age=86400');
+header('X-Content-Type-Options: nosniff');
+$sensitive = preg_match('#^uploads/(absensi|slip_gaji|medical_claims|tiket_hr|profil)(/|$)#i', $path) === 1;
+header('Cache-Control: ' . ($sensitive ? 'private, no-store, max-age=0' : 'public, max-age=3600'));
 header('Accept-Ranges: bytes');
 if ($status === 206) {
     header('Content-Range: bytes ' . $start . '-' . $end . '/' . $size);

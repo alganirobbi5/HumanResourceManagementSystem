@@ -175,6 +175,10 @@ function perfNormalizeAttachmentUrl($path)
     if ($path === '' || strpos($path, 'uploads/') !== 0) {
         $path = ltrim($path, '/');
     }
+    if (class_exists('UploadStorage')) {
+        $resolved = UploadStorage::publicUrl($path);
+        if ($resolved !== null) return $resolved;
+    }
     return 'https://hris.deswaintegragroup.id/HRM/' . ltrim($path, '/');
 }
 
