@@ -679,9 +679,6 @@ try {
         if ($replyNote === '' && isset($body['catatan_hr']) && trim((string)$body['catatan_hr']) !== '') {
             $replyNote = trim((string)$body['catatan_hr']);
         }
-        if ($status === 'rejected' && $replyNote === '') {
-            Json::error('hr_reply_note wajib diisi saat menolak pengajuan', 422);
-        }
 
         $replyFiles = ticketResolveAttachments(
             $body,
@@ -698,6 +695,11 @@ try {
         if (!$ticket) {
             $pdo->rollBack();
             Json::error('Pengajuan administrasi tidak ditemukan', 404);
+        }
+        $currentStatus = strtolower(trim((string)(isset($ticket['status']) ? $ticket['status'] : 'pending')));
+        if (in_array($currentStatus, array('approved', 'rejected', 'completed'), true)) {
+            $pdo->rollBack();
+            Json::error('Pengajuan sudah diproses', 409);
         }
 
         $pipeline = $status === 'approved' ? 'completed' : 'rejected';
