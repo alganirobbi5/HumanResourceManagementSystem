@@ -594,6 +594,36 @@ class CompanyMasterService
             $this->pdo->prepare('UPDATE employees SET department_id = NULL WHERE department_id = ? AND company_id = ?')
                 ->execute(array((int)$id, (int)$companyId));
         }
+        if (in_array($table, array('employee_designations', 'designations'), true)) {
+            $id = (int)$id;
+            $companyId = (int)$companyId;
+            if ($this->hasTable('employees') && $this->hasColumn('employees', 'designation_id')) {
+                $sql = 'SELECT id FROM employees WHERE designation_id = ?';
+                $params = array($id);
+                if ($this->hasColumn('employees', 'company_id')) {
+                    $sql .= ' AND company_id = ?';
+                    $params[] = $companyId;
+                }
+                $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
+                $stmt->execute($params);
+                if ($stmt->fetch()) {
+                    throw new RuntimeException('Jabatan masih digunakan oleh data karyawan', 409);
+                }
+            }
+            if ($this->hasTable('leave_leaders') && $this->hasColumn('leave_leaders', 'jabatan_id')) {
+                $sql = 'SELECT id FROM leave_leaders WHERE jabatan_id = ?';
+                $params = array($id);
+                if ($this->hasColumn('leave_leaders', 'company_id')) {
+                    $sql .= ' AND company_id = ?';
+                    $params[] = $companyId;
+                }
+                $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
+                $stmt->execute($params);
+                if ($stmt->fetch()) {
+                    throw new RuntimeException('Jabatan masih digunakan oleh role SLT', 409);
+                }
+            }
+        }
         $sets = array('status = 0');
         $params = array();
         if ($creatorColumn !== null && $this->hasColumn($table, $creatorColumn) && $creator !== null) {
