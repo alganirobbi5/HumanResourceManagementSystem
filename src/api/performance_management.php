@@ -533,6 +533,27 @@ function perfResolveFile(array $body)
     return null;
 }
 
+function perfIsVideoUpload($name, $mime = '')
+{
+    $mime = strtolower(trim((string)$mime));
+    if (strpos($mime, 'video/') === 0) {
+        return true;
+    }
+    $ext = strtolower(pathinfo((string)$name, PATHINFO_EXTENSION));
+    return in_array($ext, array('mp4', 'mov', 'avi', 'mkv', 'webm', '3gp', 'm4v', 'mpeg', 'mpg'), true);
+}
+
+function perfAssertNoVideoFiles(array $files)
+{
+    foreach ($files as $file) {
+        $name = isset($file['name']) ? $file['name'] : '';
+        $mime = isset($file['mime']) ? $file['mime'] : '';
+        if (perfIsVideoUpload($name, $mime)) {
+            throw new InvalidArgumentException('Lampiran video tidak diperbolehkan', 422);
+        }
+    }
+}
+
 function perfResolveFiles(array $body)
 {
     $files = array();
@@ -542,18 +563,39 @@ function perfResolveFiles(array $body)
         throw $e;
     }
     foreach ($uploads as $upload) {
+        $name = isset($upload['name']) ? $upload['name'] : '';
+        $mime = '';
+        if (isset($upload['tmp']) && is_string($upload['tmp']) && $upload['tmp'] !== '' && is_file($upload['tmp'])) {
+            if (function_exists('finfo_open')) {
+                $fi = @finfo_open(FILEINFO_MIME_TYPE);
+                if ($fi) {
+                    $det = @finfo_file($fi, $upload['tmp']);
+                    if (is_string($det) && $det !== '') $mime = $det;
+                    @finfo_close($fi);
+                }
+            }
+        }
+        if (perfIsVideoUpload($name, $mime)) {
+            throw new InvalidArgumentException('Lampiran video tidak diperbolehkan', 422);
+        }
         $bytes = @file_get_contents($upload['tmp']);
         if ($bytes === false) {
             continue;
         }
-        $files[] = perfStoreFileBytes($upload['name'], $bytes);
+        $stored = perfStoreFileBytes($name, $bytes);
+        if ($mime !== '' && empty($stored['mime'])) $stored['mime'] = $mime;
+        $files[] = $stored;
     }
     if (!$files) {
         $single = perfResolveFile($body);
         if ($single !== null) {
+            if (perfIsVideoUpload(isset($single['name']) ? $single['name'] : '', isset($single['mime']) ? $single['mime'] : '')) {
+                throw new InvalidArgumentException('Lampiran video tidak diperbolehkan', 422);
+            }
             $files[] = $single;
         }
     }
+    perfAssertNoVideoFiles($files);
     return $files;
 }
 
@@ -636,6 +678,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         perfEnsureSchema($pdo);
         if ($action === 'create') {
+            if (!$userId || !Auth::isLeaveLeader()) {
+                Json::error('Hanya SLT/Leader yang dapat mengajukan performance', 403);
+            }
             $targetEmployeeId = $isHr && isset($body['employee_id']) && (int)$body['employee_id'] > 0
                 ? (int)$body['employee_id']
                 : (int)$employeeId;
@@ -687,7 +732,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $companyKeyValue = $empCompanyId;
             }
             if ($companyKeyValue > 0 && $empCompanyId > 0 && $empCompanyId !== $companyKeyValue) {
-                // Izinkan jika employee memang milik user login (kasus company session tidak sinkron).
                 $ownsEmployee = $isHr;
                 if (!$ownsEmployee) {
                     $own = $pdo->prepare('SELECT 1 FROM users WHERE id = ? AND employee_id = ? LIMIT 1');
@@ -705,7 +749,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $atasanOk = perfUserInCompany($pdo, $atasanId, $companyKeyValue);
             if (!$atasanOk && $companyKeyValue > 0) {
-                // Fallback: validasi atasan berdasarkan company employee jika mapping user company berbeda.
                 $atasanOk = perfUserInCompany($pdo, $atasanId, 0);
             }
             if (!$atasanOk) {
@@ -718,6 +761,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new InvalidArgumentException('Judul wajib diisi', 422);
             }
             $files = perfResolveFiles($body);
+            if (!$files) {
+                throw new InvalidArgumentException('Lampiran wajib diunggah', 422);
+            }
             $file = !empty($files) ? $files[0] : null;
             $attachmentsJson = json_encode(perfNormalizeAttachments($files, $file ? $file['name'] : '', $file ? $file['path'] : ''));
 
@@ -768,11 +814,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$row) {
                 Json::error('Pengajuan performance tidak ditemukan', 404);
             }
-            if (!$isHr && (int)$row['employee_id'] !== (int)$employeeId
+            if ($isHr) {
+                Json::error('HR hanya dapat melihat status performance', 403);
+            }
+            if ((int)$row['employee_id'] !== (int)$employeeId
                 && (int)$row['atasan_tujuan_id'] !== $userId) {
                 Json::error('Anda tidak memiliki izin untuk mengirim revisi', 403);
             }
             $files = perfResolveFiles($body);
+            if (!$files) {
+                throw new InvalidArgumentException('Lampiran wajib diunggah', 422);
+            }
+            $komentar = trim((string)(isset($body['komentar']) ? $body['komentar'] : (isset($body['penjelasan']) ? $body['penjelasan'] : (isset($body['explanation']) ? $body['explanation'] : ''))));
             $file = !empty($files) ? $files[0] : null;
             $stmt = $pdo->prepare(
                 'UPDATE performance_submissions
@@ -786,8 +839,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id,
                 $companyKeyValue
             ));
-            if ($files) {
-                HrisAttachments::replace($pdo, 'performance', $id, $files);
+            HrisAttachments::replace($pdo, 'performance', $id, $files);
+            if ($komentar !== '') {
+                try {
+                    $cstmt = $pdo->prepare('INSERT INTO performance_comments (submission_id, user_id, komentar, created_at) VALUES (?, ?, ?, NOW())');
+                    $cstmt->execute(array($id, $userId, $komentar));
+                } catch (Throwable $e) {
+                    error_log('performance_management.php resubmit comment: ' . $e->getMessage());
+                }
             }
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
             Json::ok('Revisi berhasil dikirim', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
@@ -803,8 +862,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$row) {
                 Json::error('Pengajuan performance tidak ditemukan', 404);
             }
-            if (!$isHr && (int)$row['atasan_tujuan_id'] !== $userId) {
-                Json::error('Hanya atasan tujuan atau HR yang dapat meninjau', 403);
+            if ($isHr) {
+                Json::error('HR hanya dapat melihat status performance', 403);
+            }
+            if ((int)$row['atasan_tujuan_id'] !== $userId) {
+                Json::error('Hanya atasan tujuan yang dapat meninjau', 403);
             }
             $notes = isset($body['reviewer_notes']) ? trim((string)$body['reviewer_notes']) : '';
             $stmt = $pdo->prepare(
@@ -827,7 +889,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$row) {
                 Json::error('Pengajuan performance tidak ditemukan', 404);
             }
-            if (!$isHr && (int)$row['employee_id'] !== (int)$employeeId
+            if ($isHr) {
+                Json::error('HR hanya dapat melihat status performance', 403);
+            }
+            if ((int)$row['employee_id'] !== (int)$employeeId
                 && (int)$row['atasan_tujuan_id'] !== $userId) {
                 Json::error('Anda tidak memiliki izin untuk berkomentar', 403);
             }
