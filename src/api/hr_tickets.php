@@ -92,6 +92,10 @@ function ticketEnsureSchema(PDO $pdo)
     ticketEnsureColumn($pdo, 'hr_tickets', 'reply_attachments_json', 'TEXT NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'responded_by', 'INT NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'responded_at', 'DATETIME NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'reply_read_at', 'DATETIME NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'reply_read_by', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'created_by', 'INT NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'created_by_role', 'VARCHAR(30) NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'ticket_number', 'VARCHAR(40) NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'request_type', 'VARCHAR(80) NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'reason', 'TEXT NULL');
@@ -178,7 +182,7 @@ function ticketDecodeAttachments($json)
 
 function ticketPrepareRow(array $row)
 {
-    foreach (array('company_id', 'employee_id', 'user_id', 'responded_by') as $key) {
+    foreach (array('company_id', 'employee_id', 'user_id', 'responded_by', 'reply_read_by', 'created_by') as $key) {
         $row[$key] = isset($row[$key]) && $row[$key] !== null ? (int)$row[$key] : null;
     }
     $row['status'] = isset($row['status']) ? strtolower(trim((string)$row['status'])) : 'pending';
@@ -194,6 +198,15 @@ function ticketPrepareRow(array $row)
     }
     $row['attachments'] = $attachments;
     $row['reply_attachments'] = $replyAttachments;
+    $row['reply_read_at'] = isset($row['reply_read_at']) && trim((string)$row['reply_read_at']) !== '' ? (string)$row['reply_read_at'] : null;
+    $respondedAt = trim((string)(isset($row['responded_at']) ? $row['responded_at'] : ''));
+    $replyNote = trim((string)(isset($row['hr_reply_note']) ? $row['hr_reply_note'] : ''));
+    $hasReply = $respondedAt !== '' || $replyNote !== '' || !empty($replyAttachments) || trim((string)(isset($row['hr_reply_file_path']) ? $row['hr_reply_file_path'] : '')) !== ''
+        || in_array($row['status'], array('approved', 'rejected', 'completed', 'read', 'seen', 'opened'), true);
+    $createdByRole = isset($row['created_by_role']) ? strtolower(trim((string)$row['created_by_role'])) : '';
+    $row['created_by_role'] = $createdByRole;
+    $row['has_hr_reply'] = $hasReply || $createdByRole === 'hr';
+    $row['is_reply_read'] = $row['reply_read_at'] !== null;
     return $row;
 }
 
@@ -585,19 +598,35 @@ try {
         $attachment = !empty($attachments) ? $attachments[0] : null;
         $attachmentsJson = !empty($attachments) ? json_encode($attachments, JSON_UNESCAPED_SLASHES) : null;
 
+        $targetEmployeeId = $employeeId;
+        $targetUserId = $userId;
+        if ($isHr) {
+            $requestedEmployeeId = isset($body['employee_id']) ? (int)$body['employee_id'] : 0;
+            if ($requestedEmployeeId > 0) {
+                $stmtTarget = $pdo->prepare('SELECT id, user_id FROM employees WHERE id = ? AND company_id = ? LIMIT 1');
+                $stmtTarget->execute(array($requestedEmployeeId, $companyKeyValue));
+                $targetEmployee = $stmtTarget->fetch(PDO::FETCH_ASSOC);
+                if (!$targetEmployee) {
+                    Json::error('Karyawan penerima surat tidak ditemukan', 422);
+                }
+                $targetEmployeeId = (int)$targetEmployee['id'];
+                $targetUserId = isset($targetEmployee['user_id']) ? (int)$targetEmployee['user_id'] : 0;
+            }
+        }
+
         $pdo->beginTransaction();
         $number = ticketGenerateNumber($pdo);
         $stmt = $pdo->prepare(
             'INSERT INTO hr_tickets
              (company_id, employee_id, user_id, admin_type, title, description, needed_date,
               attachment_name, attachment_path, attachment_mime, attachments_json, status,
-              ticket_number, request_type, reason, pipeline_status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "submitted", NOW(), NOW())'
+              ticket_number, request_type, reason, pipeline_status, created_by, created_by_role, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "submitted", ?, ?, NOW(), NOW())'
         );
         $stmt->execute(array(
             $companyKeyValue,
-            $employeeId > 0 ? $employeeId : null,
-            $userId > 0 ? $userId : null,
+            $targetEmployeeId > 0 ? $targetEmployeeId : null,
+            $targetUserId > 0 ? $targetUserId : null,
             mb_substr($adminType, 0, 120),
             mb_substr($title, 0, 255),
             $description,
@@ -608,7 +637,9 @@ try {
             $attachmentsJson,
             $number,
             mb_substr($adminType, 0, 80),
-            $description
+            $description,
+            $userId > 0 ? $userId : null,
+            $isHr ? 'hr' : 'employee'
         ));
         $ticketId = (int)$pdo->lastInsertId();
 
@@ -722,19 +753,36 @@ try {
         $ownerUserId = isset($ticket['user_id']) ? (int)$ticket['user_id'] : 0;
         $isOwner = ($employeeId > 0 && $ownerEmployeeId > 0 && $ownerEmployeeId === $employeeId)
             || ($userId > 0 && $ownerUserId > 0 && $ownerUserId === $userId);
-        if (!$isHr && !$isOwner) {
-            Json::error('Akses ditolak', 403);
+        if (!$isOwner) {
+            Json::error('Hanya penerima surat yang dapat menandai sudah dibaca', 403);
+        }
+        $replyNote = trim((string)(isset($ticket['hr_reply_note']) ? $ticket['hr_reply_note'] : ''));
+        $replyFile = trim((string)(isset($ticket['hr_reply_file_path']) ? $ticket['hr_reply_file_path'] : ''));
+        $replyAttachments = ticketDecodeAttachments(isset($ticket['reply_attachments_json']) ? $ticket['reply_attachments_json'] : '');
+        $respondedAt = trim((string)(isset($ticket['responded_at']) ? $ticket['responded_at'] : ''));
+        $status = strtolower(trim((string)(isset($ticket['status']) ? $ticket['status'] : 'pending')));
+        $createdByRole = strtolower(trim((string)(isset($ticket['created_by_role']) ? $ticket['created_by_role'] : '')));
+        $hasReply = $createdByRole === 'hr'
+            || $respondedAt !== ''
+            || $replyNote !== ''
+            || $replyFile !== ''
+            || !empty($replyAttachments)
+            || in_array($status, array('approved', 'rejected', 'completed'), true);
+        if (!$hasReply) {
+            Json::error('Belum ada surat/balasan HR untuk ditandai dibaca', 409);
         }
 
         $stmt = $pdo->prepare(
             'UPDATE hr_tickets
-             SET status = ?, pipeline_status = ?, updated_at = NOW()
+             SET reply_read_at = COALESCE(reply_read_at, NOW()),
+                 reply_read_by = CASE WHEN reply_read_by IS NULL OR reply_read_by = 0 THEN ? ELSE reply_read_by END,
+                 updated_at = NOW()
              WHERE id = ? AND company_id = ?'
         );
-        $stmt->execute(array('read', 'read', $ticketId, $companyKeyValue));
+        $stmt->execute(array($userId > 0 ? $userId : null, $ticketId, $companyKeyValue));
 
         $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
-        Json::ok('Surat ditandai sudah dilihat', array('data' => $row, 'ticket' => $row));
+        Json::ok('Surat ditandai sudah dibaca', array('data' => $row, 'ticket' => $row));
     }
 
     if ($action === 'attach') {
