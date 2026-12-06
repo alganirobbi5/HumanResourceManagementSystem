@@ -18,18 +18,18 @@ require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../common/Attachments.php';
 
-$user = Auth::requireApi();
-$companyId = Auth::companyId();
-$companyKeyValue = $companyId !== null ? (int)$companyId : 0;
-$userId = (int)Auth::userId();
-$employeeId = Auth::employeeId();
-$isHr = Auth::canApprove() || Auth::isSuperAdmin();
 try {
+    $user = Auth::requireApi();
+    $companyId = Auth::companyId();
+    $companyKeyValue = $companyId !== null ? (int)$companyId : 0;
+    $userId = (int)Auth::userId();
+    $employeeId = Auth::employeeId();
+    $isHr = Auth::canApprove() || Auth::isSuperAdmin();
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 } catch (Throwable $e) {
-    error_log('performance_management.php db: ' . $e->getMessage());
-    Json::error('Koneksi database gagal', 500);
+    error_log('performance_management.php bootstrap: ' . $e->getMessage());
+    Json::error('Gagal memuat pengajuan performance', 500);
 }
 
 function perfStatuses()
@@ -615,6 +615,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         Json::ok('OK', array('data' => $data));
     } catch (Throwable $e) {
         error_log('performance_management.php GET: ' . $e->getMessage());
+        $sqlState = ($e instanceof PDOException && isset($e->errorInfo[0]))
+            ? (string)$e->errorInfo[0]
+            : '';
+        $msg = strtolower($e->getMessage());
+        $missingTable = $sqlState === '42S02'
+            || strpos($msg, "doesn't exist") !== false
+            || strpos($msg, 'does not exist') !== false;
+        if ($missingTable) {
+            Json::ok('OK', array('data' => array()));
+        }
         Json::error('Gagal memuat pengajuan performance: ' . $e->getMessage(), 500);
     }
 }

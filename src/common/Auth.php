@@ -325,20 +325,51 @@ class Auth
             $companySelect = ', NULL AS company_id, NULL AS company_code, NULL AS company_name';
             $companyJoin = '';
         }
-        $row = $db->selectOne(
-            'SELECT u.id, u.username, u.role, u.employee_id, u.is_active' . $companySelect . ',
-                    e.first_name, e.last_name, e.department_id, e.designation_id, e.division_id,
-                    e.position_name, e.nik, e.mobile_no AS phone, e.user_name AS employee_nik,
-                    d.name AS department_name, dv.name AS division_name, dg.title AS designation_name, dg.title AS designation_title
-             FROM users u
-             LEFT JOIN employees e ON e.id = u.employee_id'
-            . $companyJoin . '
-             LEFT JOIN departments d ON d.id = e.department_id
-             LEFT JOIN divisions dv ON dv.id = e.division_id
-             LEFT JOIN employee_designations dg ON dg.id = e.designation_id
-             WHERE u.id = ? AND u.is_active = 1',
-            array($userId)
-        );
+        try {
+            $row = $db->selectOne(
+                'SELECT u.id, u.username, u.role, u.employee_id, u.is_active' . $companySelect . ',
+                        e.first_name, e.last_name, e.department_id, e.designation_id, e.division_id,
+                        e.position_name, e.nik, e.mobile_no AS phone, e.user_name AS employee_nik,
+                        d.name AS department_name, dv.name AS division_name, dg.title AS designation_name, dg.title AS designation_title
+                 FROM users u
+                 LEFT JOIN employees e ON e.id = u.employee_id'
+                . $companyJoin . '
+                 LEFT JOIN departments d ON d.id = e.department_id
+                 LEFT JOIN divisions dv ON dv.id = e.division_id
+                 LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                 WHERE u.id = ? AND u.is_active = 1',
+                array($userId)
+            );
+        } catch (Throwable $e) {
+            error_log('Auth::identify profile query: ' . $e->getMessage());
+            try {
+                $row = $db->selectOne(
+                    'SELECT u.id, u.username, u.role, u.employee_id, u.is_active' . $companySelect . ',
+                            e.first_name, e.last_name, e.department_id, e.designation_id,
+                            d.name AS department_name, dg.title AS designation_name, dg.title AS designation_title
+                     FROM users u
+                     LEFT JOIN employees e ON e.id = u.employee_id'
+                    . $companyJoin . '
+                     LEFT JOIN departments d ON d.id = e.department_id
+                     LEFT JOIN employee_designations dg ON dg.id = e.designation_id
+                     WHERE u.id = ? AND u.is_active = 1',
+                    array($userId)
+                );
+                if (is_array($row)) {
+                    $row += array(
+                        'division_id' => null,
+                        'position_name' => null,
+                        'nik' => null,
+                        'phone' => null,
+                        'employee_nik' => null,
+                        'division_name' => null,
+                    );
+                }
+            } catch (Throwable $e2) {
+                error_log('Auth::identify fallback profile query: ' . $e2->getMessage());
+                $row = null;
+            }
+        }
         if (!$row) {
             self::$profile = null;
             return null;
