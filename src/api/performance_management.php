@@ -906,7 +906,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'review') {
             $id = isset($body['id']) ? (int)$body['id'] : 0;
             $status = isset($body['status']) ? strtolower(trim((string)$body['status'])) : '';
-            if ($id <= 0 || !in_array($status, perfStatuses(), true)) {
+            $reviewStatuses = array('need_revise', 'approved', 'feedback', 'need_action');
+            if ($id <= 0 || !in_array($status, $reviewStatuses, true)) {
                 throw new InvalidArgumentException('id dan status review tidak valid', 422);
             }
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
