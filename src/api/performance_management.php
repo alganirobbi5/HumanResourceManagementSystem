@@ -83,6 +83,9 @@ function perfEnsureSchema(PDO $pdo)
             company_id INT NOT NULL DEFAULT 0,
             employee_id INT NOT NULL DEFAULT 0,
             atasan_tujuan_id INT NOT NULL DEFAULT 0,
+            target_employee_id INT NOT NULL DEFAULT 0,
+            assigned_by INT NOT NULL DEFAULT 0,
+            assigned_at DATETIME NULL DEFAULT NULL,
             periode VARCHAR(50) NOT NULL DEFAULT "",
             period_label VARCHAR(100) NOT NULL DEFAULT "",
             judul VARCHAR(255) NOT NULL DEFAULT "",
@@ -115,6 +118,9 @@ function perfEnsureSchema(PDO $pdo)
         'company_id' => 'INT NOT NULL DEFAULT 0',
         'employee_id' => 'INT NOT NULL DEFAULT 0',
         'atasan_tujuan_id' => 'INT NOT NULL DEFAULT 0',
+        'target_employee_id' => 'INT NOT NULL DEFAULT 0',
+        'assigned_by' => 'INT NOT NULL DEFAULT 0',
+        'assigned_at' => 'DATETIME NULL DEFAULT NULL',
         'periode' => 'VARCHAR(50) NOT NULL DEFAULT ""',
         'period' => 'VARCHAR(50) NOT NULL DEFAULT ""',
         'period_label' => 'VARCHAR(100) NOT NULL DEFAULT ""',
@@ -189,9 +195,11 @@ function perfFileUrl($path)
 
 function perfSelect()
 {
-    return 'SELECT ps.*, CONCAT_WS(" ", e.first_name, e.last_name) AS employee_name
+    return 'SELECT ps.*, CONCAT_WS(" ", e.first_name, e.last_name) AS employee_name,
+                   CONCAT_WS(" ", te.first_name, te.last_name) AS target_employee_name
             FROM performance_submissions ps
-            LEFT JOIN employees e ON e.id = ps.employee_id';
+            LEFT JOIN employees e ON e.id = ps.employee_id
+            LEFT JOIN employees te ON te.id = ps.target_employee_id';
 }
 
 function perfFetchRow(PDO $pdo, $id, $companyKeyValue)
@@ -352,6 +360,11 @@ function perfPrepareRow($row, $userId, array $comments, PDO $pdo = null)
         'employee_id' => (int)(isset($row['employee_id']) ? $row['employee_id'] : 0),
         'employee_name' => isset($row['employee_name']) ? (string)$row['employee_name'] : '',
         'atasan_tujuan_id' => (int)(isset($row['atasan_tujuan_id']) ? $row['atasan_tujuan_id'] : 0),
+        'target_employee_id' => (int)(isset($row['target_employee_id']) ? $row['target_employee_id'] : 0),
+        'target_employee_name' => isset($row['target_employee_name']) ? (string)$row['target_employee_name'] : '',
+        'assigned_at' => isset($row['assigned_at']) ? $row['assigned_at'] : null,
+        'can_assign' => (int)(isset($row['atasan_tujuan_id']) ? $row['atasan_tujuan_id'] : 0) === (int)$userId
+            && (int)(isset($row['target_employee_id']) ? $row['target_employee_id'] : 0) <= 0,
         'periode' => $periode,
         'period_label' => $periode,
         'period' => $periode,
@@ -610,8 +623,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             $sql .= ' AND ps.atasan_tujuan_id = ?';
             $params[] = $userId;
         } elseif (!$isHr) {
-            $sql .= ' AND ps.employee_id = ?';
+            $sql .= ' AND (ps.employee_id = ?';
             $params[] = (int)$employeeId;
+            if ((int)$employeeId > 0) {
+                $sql .= ' OR ps.target_employee_id = ?';
+                $params[] = (int)$employeeId;
+            }
+            $sql .= ')';
         } elseif (isset($_GET['employee_id']) && (int)$_GET['employee_id'] > 0) {
             $sql .= ' AND ps.employee_id = ?';
             $params[] = (int)$_GET['employee_id'];
@@ -805,6 +823,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ), 201);
         }
 
+        if ($action === 'assign_target') {
+            $id = isset($body['id']) ? (int)$body['id'] : 0;
+            $targetEmployeeId = isset($body['target_employee_id'])
+                ? (int)$body['target_employee_id']
+                : (isset($body['employee_id']) ? (int)$body['employee_id'] : 0);
+            if ($id <= 0 || $targetEmployeeId <= 0) {
+                throw new InvalidArgumentException('id dan target_employee_id wajib diisi', 422);
+            }
+            $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            if (!$row) {
+                Json::error('Pengajuan performance tidak ditemukan', 404);
+            }
+            if ((int)$row['atasan_tujuan_id'] !== $userId) {
+                Json::error('Hanya SLT tujuan yang dapat memilih karyawan', 403);
+            }
+            if (!perfEmployeeInCompany($pdo, $targetEmployeeId, $companyKeyValue)) {
+                throw new InvalidArgumentException('Karyawan tujuan tidak ditemukan pada perusahaan ini', 422);
+            }
+            $stmt = $pdo->prepare(
+                'UPDATE performance_submissions
+                 SET target_employee_id = ?, assigned_by = ?, assigned_at = NOW(),
+                     status = CASE WHEN status = "submitted" THEN "on_reviewed" ELSE status END,
+                     updated_at = NOW()
+                 WHERE id = ? AND company_id = ?'
+            );
+            $stmt->execute(array($targetEmployeeId, $userId, $id, $companyKeyValue));
+            $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            Json::ok('Karyawan tujuan berhasil dipilih', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
+        }
+
         if ($action === 'resubmit') {
             $id = isset($body['id']) ? (int)$body['id'] : 0;
             if ($id <= 0) {
@@ -818,14 +866,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 Json::error('HR hanya dapat melihat status performance', 403);
             }
             if ((int)$row['employee_id'] !== (int)$employeeId
+                && (int)$row['target_employee_id'] !== (int)$employeeId
                 && (int)$row['atasan_tujuan_id'] !== $userId) {
                 Json::error('Anda tidak memiliki izin untuk mengirim revisi', 403);
             }
             $files = perfResolveFiles($body);
-            if (!$files) {
-                throw new InvalidArgumentException('Lampiran wajib diunggah', 422);
-            }
             $komentar = trim((string)(isset($body['komentar']) ? $body['komentar'] : (isset($body['penjelasan']) ? $body['penjelasan'] : (isset($body['explanation']) ? $body['explanation'] : ''))));
+            if (!$files && $komentar === '') {
+                throw new InvalidArgumentException('Lampiran atau penjelasan wajib diisi', 422);
+            }
             $file = !empty($files) ? $files[0] : null;
             $stmt = $pdo->prepare(
                 'UPDATE performance_submissions
@@ -839,7 +888,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id,
                 $companyKeyValue
             ));
-            HrisAttachments::replace($pdo, 'performance', $id, $files);
+            if ($files) {
+                HrisAttachments::replace($pdo, 'performance', $id, $files);
+            }
             if ($komentar !== '') {
                 try {
                     $cstmt = $pdo->prepare('INSERT INTO performance_comments (submission_id, user_id, komentar, created_at) VALUES (?, ?, ?, NOW())');
