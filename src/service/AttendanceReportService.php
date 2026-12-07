@@ -63,11 +63,6 @@ class AttendanceReportService
         if ($path === '') {
             return null;
         }
-        require_once __DIR__ . '/../helper/UploadStorage.php';
-        $normalized = UploadStorage::normalizeAttachmentUrl($path);
-        if ($normalized !== null) {
-            return $normalized;
-        }
         $url = 'selfie.php?id=' . (int)$id . '&type=second_clock_in';
         if ($scope !== '') {
             $url .= '&scope=' . rawurlencode($scope);

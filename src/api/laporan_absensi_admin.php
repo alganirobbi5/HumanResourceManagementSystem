@@ -148,14 +148,15 @@ try {
             ? 'selfie.php?id=' . (int)$row['id'] . '&type=out&scope=admin'
             : null;
 
-        require_once __DIR__ . '/../helper/UploadStorage.php';
         $secondClockVal = in_array('second_clock_in', $kolomAbsenKedua, true) && !empty($row['second_clock_in'])
             ? (preg_match('/^\d{4}-\d{2}-\d{2}/', (string)$row['second_clock_in'])
                 ? (string)$row['second_clock_in']
                 : (string)$row['tanggal'] . ' ' . substr((string)$row['second_clock_in'], 0, 8))
             : null;
         $secondSelfiePath = in_array('second_selfie_path', $kolomAbsenKedua, true) && !empty($row['second_selfie_path']) ? (string)$row['second_selfie_path'] : '';
-        $secondSelfieUrl = $secondSelfiePath !== '' ? (UploadStorage::normalizeAttachmentUrl($secondSelfiePath) ?: AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')) : null;
+        $secondSelfieUrl = $secondSelfiePath !== ''
+            ? AttendanceService::absoluteSelfieUrl('selfie.php?id=' . (int)$row['id'] . '&type=second_clock_in&scope=admin')
+            : null;
         $data[] = array(
             'id' => (int)$row['id'],
             'record_type' => 'admin',
