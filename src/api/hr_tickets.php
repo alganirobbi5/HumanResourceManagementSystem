@@ -63,6 +63,9 @@ function ticketEnsureSchema(PDO $pdo)
             request_type VARCHAR(80) NULL,
             reason TEXT NULL,
             pipeline_status VARCHAR(30) NULL DEFAULT "submitted",
+            chat_locked TINYINT(1) NOT NULL DEFAULT 0,
+            closed_at DATETIME NULL,
+            closed_by INT NULL,
             created_at DATETIME NULL,
             updated_at DATETIME NULL,
             KEY idx_hr_tickets_company (company_id),
@@ -100,8 +103,30 @@ function ticketEnsureSchema(PDO $pdo)
     ticketEnsureColumn($pdo, 'hr_tickets', 'request_type', 'VARCHAR(80) NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'reason', 'TEXT NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'pipeline_status', 'VARCHAR(30) NULL DEFAULT "submitted"');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'chat_locked', 'TINYINT(1) NOT NULL DEFAULT 0');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'closed_at', 'DATETIME NULL');
+    ticketEnsureColumn($pdo, 'hr_tickets', 'closed_by', 'INT NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'created_at', 'DATETIME NULL');
     ticketEnsureColumn($pdo, 'hr_tickets', 'updated_at', 'DATETIME NULL');
+
+    try {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS hr_ticket_messages (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            ticket_id INT NOT NULL,
+            company_id INT NULL,
+            sender_user_id INT NULL,
+            sender_name VARCHAR(120) NULL,
+            sender_role VARCHAR(30) NULL,
+            message TEXT NULL,
+            attachment_name VARCHAR(255) NULL,
+            attachment_path VARCHAR(255) NULL,
+            attachment_mime VARCHAR(100) NULL,
+            created_at DATETIME NULL,
+            KEY idx_ticket_messages_ticket (ticket_id, id),
+            KEY idx_ticket_messages_company (company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    } catch (PDOException $e) {
+    }
 }
 
 function ticketActorName(array $user)
@@ -202,11 +227,13 @@ function ticketPrepareRow(array $row)
     $respondedAt = trim((string)(isset($row['responded_at']) ? $row['responded_at'] : ''));
     $replyNote = trim((string)(isset($row['hr_reply_note']) ? $row['hr_reply_note'] : ''));
     $hasReply = $respondedAt !== '' || $replyNote !== '' || !empty($replyAttachments) || trim((string)(isset($row['hr_reply_file_path']) ? $row['hr_reply_file_path'] : '')) !== ''
-        || in_array($row['status'], array('approved', 'rejected', 'completed', 'read', 'seen', 'opened'), true);
+        || in_array($row['status'], array('approved', 'rejected', 'completed', 'locked', 'closed', 'read', 'seen', 'opened'), true);
     $createdByRole = isset($row['created_by_role']) ? strtolower(trim((string)$row['created_by_role'])) : '';
     $row['created_by_role'] = $createdByRole;
     $row['has_hr_reply'] = $hasReply || $createdByRole === 'hr';
     $row['is_reply_read'] = $row['reply_read_at'] !== null;
+    $row['is_chat_locked'] = !empty($row['chat_locked']);
+    $row['closed_at'] = isset($row['closed_at']) && trim((string)$row['closed_at']) !== '' ? (string)$row['closed_at'] : null;
     return $row;
 }
 
@@ -224,6 +251,45 @@ function ticketFetchRow(PDO $pdo, $id, $companyKeyValue)
     $stmt->execute(array((int)$id, (int)$companyKeyValue));
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
     return $row === false ? null : ticketPrepareRow($row);
+}
+
+function ticketMessageShape(array $row)
+{
+    $path = isset($row['attachment_path']) ? trim((string)$row['attachment_path']) : '';
+    $message = array(
+        'id' => (int)(isset($row['id']) ? $row['id'] : 0),
+        'message' => (string)(isset($row['message']) ? $row['message'] : ''),
+        'sender_name' => (string)(isset($row['sender_name']) ? $row['sender_name'] : ''),
+        'sender_role' => (string)(isset($row['sender_role']) ? $row['sender_role'] : ''),
+        'created_at' => isset($row['created_at']) ? (string)$row['created_at'] : '',
+        'attachment' => null,
+    );
+    if ($path !== '') {
+        $name = (string)(isset($row['attachment_name']) ? $row['attachment_name'] : 'lampiran');
+        $message['attachment'] = array(
+            'id' => (int)(isset($row['id']) ? $row['id'] : 0),
+            'file_name' => $name,
+            'name' => $name,
+            'url' => ticketFileUrl($path),
+            'file_url' => ticketFileUrl($path),
+            'path' => $path,
+            'mime' => (string)(isset($row['attachment_mime']) ? $row['attachment_mime'] : ''),
+            'uploaded_by_name' => $message['sender_name'],
+            'created_at' => $message['created_at'],
+        );
+    }
+    return $message;
+}
+
+function ticketMessages(PDO $pdo, $ticketId, $companyKeyValue)
+{
+    $stmt = $pdo->prepare('SELECT * FROM hr_ticket_messages WHERE ticket_id = ? AND company_id = ? ORDER BY id ASC');
+    $stmt->execute(array((int)$ticketId, (int)$companyKeyValue));
+    $messages = array();
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $messages[] = ticketMessageShape($row);
+    }
+    return $messages;
 }
 
 function ticketInsertNotification(PDO $pdo, $companyKeyValue, $recipientUserId, $title, $message, $ticketId)
@@ -292,14 +358,10 @@ function ticketNotifyRequester(PDO $pdo, $companyKeyValue, array $ticket, $title
 function ticketMimeMap()
 {
     return array(
-        'pdf' => 'application/pdf',
-        'doc' => 'application/msword',
-        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'jpg' => 'image/jpeg',
         'jpeg' => 'image/jpeg',
         'png' => 'image/png',
-        'webp' => 'image/webp',
-        'mp4' => 'video/mp4'
+        'webp' => 'image/webp'
     );
 }
 
@@ -320,7 +382,7 @@ function ticketStoreAttachmentBytes($original, $bytes, $mimeHint = '')
 {
     $ext = strtolower(pathinfo((string)$original, PATHINFO_EXTENSION));
     if (!in_array($ext, array_keys(ticketMimeMap()), true)) {
-        throw new InvalidArgumentException('Jenis lampiran tidak didukung (PDF, JPG, PNG, WEBP, DOC, DOCX, MP4)', 422);
+        throw new InvalidArgumentException('Lampiran tiket hanya boleh foto berformat JPG, PNG, atau WEBP', 422);
     }
     require_once __DIR__ . '/../helper/UploadStorage.php';
     $stored = UploadStorage::storeBytes($original, $bytes, 'tiket_hr', $mimeHint, 10 * 1024 * 1024);
@@ -465,17 +527,17 @@ function ticketResolveAttachment(array $body, array $keys, $dataKey, $nameKey, $
     return empty($items) ? null : $items[0];
 }
 
-function ticketGenerateNumber(PDO $pdo)
+function ticketGenerateNumber(PDO $pdo, $companyKeyValue)
 {
-    $now = Config::companyNow();
-    $prefix = 'ADM-' . $now->format('Y') . $now->format('m') . '-';
+    $year = Config::companyNow()->format('Y');
+    $suffix = '/TKT/' . $year;
     $stmt = $pdo->prepare(
-        'SELECT MAX(CAST(SUBSTRING_INDEX(ticket_number, "-", -1) AS UNSIGNED)) AS last_no
-         FROM hr_tickets WHERE ticket_number LIKE ?'
+        'SELECT MAX(CAST(SUBSTRING_INDEX(ticket_number, "/", 1) AS UNSIGNED)) AS last_no
+         FROM hr_tickets WHERE company_id = ? AND ticket_number LIKE ?'
     );
-    $stmt->execute(array($prefix . '%'));
+    $stmt->execute(array((int)$companyKeyValue, '%' . $suffix));
     $next = (int)$stmt->fetchColumn() + 1;
-    return $prefix . sprintf('%03d', $next);
+    return sprintf('%03d', $next) . $suffix;
 }
 
 ticketEnsureSchema($pdo);
@@ -504,11 +566,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             if (!$row) {
                 Json::error('Pengajuan administrasi tidak ditemukan', 404);
             }
-            Json::ok('OK', array('data' => ticketPrepareRow($row)));
+            $detail = ticketPrepareRow($row);
+            $detail['messages'] = ticketMessages($pdo, (int)$row['id'], $companyKeyValue);
+            Json::ok('OK', array('data' => $detail, 'ticket' => $detail));
         }
 
         $status = isset($_GET['status']) ? strtolower(trim((string)$_GET['status'])) : '';
-        if (in_array($status, array('pending', 'approved', 'rejected'), true)) {
+        if (in_array($status, array('pending', 'approved', 'rejected', 'locked'), true)) {
             $sql .= ' AND t.status = ?';
             $params[] = $status;
         }
@@ -535,7 +599,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $summary = array('total' => 0, 'pending' => 0, 'approved' => 0, 'rejected' => 0);
+        $summary = array('total' => 0, 'pending' => 0, 'approved' => 0, 'rejected' => 0, 'locked' => 0);
         foreach ($rows as &$row) {
             $row = ticketPrepareRow($row);
             $summary['total']++;
@@ -615,7 +679,7 @@ try {
         }
 
         $pdo->beginTransaction();
-        $number = ticketGenerateNumber($pdo);
+        $number = ticketGenerateNumber($pdo, $companyKeyValue);
         $stmt = $pdo->prepare(
             'INSERT INTO hr_tickets
              (company_id, employee_id, user_id, admin_type, title, description, needed_date,
@@ -697,12 +761,12 @@ try {
             Json::error('Pengajuan administrasi tidak ditemukan', 404);
         }
         $currentStatus = strtolower(trim((string)(isset($ticket['status']) ? $ticket['status'] : 'pending')));
-        if (in_array($currentStatus, array('approved', 'rejected', 'completed'), true)) {
+        if (in_array($currentStatus, array('approved', 'rejected', 'completed', 'locked', 'closed'), true) || !empty($ticket['chat_locked'])) {
             $pdo->rollBack();
-            Json::error('Pengajuan sudah diproses', 409);
+            Json::error('Pengajuan sudah diproses atau tiket sudah ditutup', 409);
         }
 
-        $pipeline = $status === 'approved' ? 'completed' : 'rejected';
+        $pipeline = $status;
         $stmt = $pdo->prepare(
             'UPDATE hr_tickets
              SET status = ?, hr_reply_note = ?, hr_reply_file_name = ?, hr_reply_file_path = ?,
@@ -769,7 +833,7 @@ try {
             || $replyNote !== ''
             || $replyFile !== ''
             || !empty($replyAttachments)
-            || in_array($status, array('approved', 'rejected', 'completed'), true);
+            || in_array($status, array('approved', 'rejected', 'completed', 'locked', 'closed'), true);
         if (!$hasReply) {
             Json::error('Belum ada surat/balasan HR untuk ditandai dibaca', 409);
         }
@@ -787,11 +851,104 @@ try {
         Json::ok('Surat ditandai sudah dibaca', array('data' => $row, 'ticket' => $row));
     }
 
+    if ($action === 'close') {
+        if (!$isHr) {
+            Json::error('Hanya HR yang dapat menutup tiket', 403);
+        }
+        $ticketId = isset($body['id']) ? (int)$body['id'] : (isset($body['ticket_id']) ? (int)$body['ticket_id'] : 0);
+        if ($ticketId <= 0) Json::error('id wajib diisi', 422);
+        $ticket = ticketFetchRawRow($pdo, $ticketId, $companyKeyValue);
+        if (!$ticket) Json::error('Pengajuan administrasi tidak ditemukan', 404);
+        if (!empty($ticket['chat_locked'])) {
+            $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+            Json::ok('Tiket sudah ditutup', array('data' => $row, 'ticket' => $row));
+        }
+        $currentStatus = strtolower(trim((string)($ticket['status'] ?? 'pending')));
+        if (!in_array($currentStatus, array('approved', 'completed'), true)) {
+            Json::error('Hanya pengajuan yang disetujui HR yang dapat ditutup', 409);
+        }
+        $stmt = $pdo->prepare(
+            'UPDATE hr_tickets SET status = "locked", pipeline_status = "locked",
+                    chat_locked = 1, closed_at = NOW(), closed_by = ?, updated_at = NOW()
+             WHERE id = ? AND company_id = ?'
+        );
+        $stmt->execute(array($userId > 0 ? $userId : null, $ticketId, $companyKeyValue));
+        ticketNotifyRequester(
+            $pdo,
+            $companyKeyValue,
+            $ticket,
+            'Tiket Administrasi Ditutup',
+            'Tiket ' . (string)($ticket['ticket_number'] ?? '') . ' telah ditutup oleh ' . $actorName
+        );
+        $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+        Json::ok('Tiket berhasil ditutup', array('data' => $row, 'ticket' => $row));
+    }
+
+    if ($action === 'send_message') {
+        $ticketId = isset($body['ticket_id']) ? (int)$body['ticket_id']
+            : (isset($body['id']) ? (int)$body['id'] : 0);
+        if ($ticketId <= 0) Json::error('ticket_id wajib diisi', 422);
+        $ticket = ticketFetchRawRow($pdo, $ticketId, $companyKeyValue);
+        if (!$ticket) Json::error('Pengajuan administrasi tidak ditemukan', 404);
+        $ownerEmployeeId = (int)($ticket['employee_id'] ?? 0);
+        $ownerUserId = (int)($ticket['user_id'] ?? 0);
+        $isOwner = ($employeeId > 0 && $ownerEmployeeId > 0 && $ownerEmployeeId === $employeeId)
+            || ($userId > 0 && $ownerUserId > 0 && $ownerUserId === $userId);
+        if (!$isHr && !$isOwner) Json::error('Akses ditolak', 403);
+        if (!empty($ticket['chat_locked']) || in_array(strtolower(trim((string)($ticket['status'] ?? ''))), array('locked', 'closed'), true)) {
+            Json::error('Tiket sudah ditutup. Chat tidak dapat digunakan lagi', 403);
+        }
+        $currentStatus = strtolower(trim((string)($ticket['status'] ?? '')));
+        if (!in_array($currentStatus, array('approved', 'completed'), true)) {
+            Json::error('Chat tersedia setelah pengajuan disetujui HR', 409);
+        }
+        $messageText = isset($body['message']) ? trim((string)$body['message']) : '';
+        $files = ticketResolveAttachments(
+            $body,
+            array('attachments', 'attachment', 'file'),
+            'attachment_data',
+            'attachment_name',
+            'attachment_mime'
+        );
+        if ($messageText === '' && empty($files)) {
+            Json::error('Pesan atau foto wajib diisi', 422);
+        }
+        $file = !empty($files) ? $files[0] : null;
+        $stmt = $pdo->prepare(
+            'INSERT INTO hr_ticket_messages
+             (ticket_id, company_id, sender_user_id, sender_name, sender_role, message,
+              attachment_name, attachment_path, attachment_mime, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())'
+        );
+        $stmt->execute(array(
+            $ticketId,
+            $companyKeyValue,
+            $userId > 0 ? $userId : null,
+            mb_substr($actorName, 0, 120),
+            $isHr ? 'hr' : 'employee',
+            $messageText !== '' ? $messageText : null,
+            $file ? $file['name'] : null,
+            $file ? $file['path'] : null,
+            $file ? $file['mime'] : null
+        ));
+        $messageId = (int)$pdo->lastInsertId();
+        $stmt = $pdo->prepare('SELECT * FROM hr_ticket_messages WHERE id = ? LIMIT 1');
+        $stmt->execute(array($messageId));
+        $created = $stmt->fetch(PDO::FETCH_ASSOC);
+        Json::ok('Pesan berhasil dikirim', array(
+            'data' => ticketMessageShape($created === false ? array('id' => $messageId) : $created),
+            'message' => ticketMessageShape($created === false ? array('id' => $messageId) : $created),
+        ));
+    }
+
     if ($action === 'attach') {
         $ticketId = isset($body['id']) ? (int)$body['id'] : (isset($body['ticket_id']) ? (int)$body['ticket_id'] : 0);
         if ($ticketId <= 0) Json::error('ticket_id wajib diisi', 422);
         $ticket = ticketFetchRawRow($pdo, $ticketId, $companyKeyValue);
         if (!$ticket) Json::error('Pengajuan administrasi tidak ditemukan', 404);
+        if (!empty($ticket['chat_locked'])) {
+            Json::error('Tiket sudah ditutup. Lampiran tidak dapat ditambahkan', 403);
+        }
         $isOwner = ($employeeId > 0 && (int)($ticket['employee_id'] ?? 0) === $employeeId) || ((int)($ticket['user_id'] ?? 0) === $userId);
         if (!$isHr && !$isOwner) Json::error('Akses ditolak', 403);
         $files = ticketResolveAttachments($body, array('attachments', 'attachment', 'file'), 'attachment_data', 'attachment_name', 'attachment_mime');
