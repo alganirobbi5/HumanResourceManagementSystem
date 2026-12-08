@@ -1,4 +1,6 @@
-storage/selfies/
+# Lampiran pengguna tidak boleh masuk repository.
+/storage/
+/uploads/
 *.log
 
 src/common/db.local.php

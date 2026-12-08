@@ -652,7 +652,7 @@ class AttendanceService
         $extMap = array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp');
         $ext = isset($extMap[$mime]) ? $extMap[$mime] : 'jpg';
         $filename = $prefix . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
-        $relativeDir = 'uploads/absensi' . ($scope !== '' ? '/' . trim($scope, '/') : '') . '/' . $tanggal . '/' . (int)$employeeId;
+        $relativeDir = 'storage/absensi' . ($scope !== '' ? '/' . trim($scope, '/') : '') . '/' . $tanggal . '/' . (int)$employeeId;
 
         require_once __DIR__ . '/../helper/UploadStorage.php';
         try {

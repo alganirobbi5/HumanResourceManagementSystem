@@ -2,51 +2,57 @@
 
 class UploadStorage
 {
+    /** Folder fisik semua lampiran pengguna. Tidak boleh masuk repository. */
+    const STORAGE_ROOT = 'storage';
+
+    /** Folder lama yang tetap dibaca untuk kompatibilitas data existing. */
+    const LEGACY_ROOT = 'uploads';
+
     private static $featureDirs = array(
-        'pengumuman' => 'uploads/pengumuman',
-        'announcement' => 'uploads/pengumuman',
-        'announcements' => 'uploads/pengumuman',
-        'notice' => 'uploads/pengumuman',
-        'notices' => 'uploads/pengumuman',
+        'pengumuman' => 'storage/pengumuman',
+        'announcement' => 'storage/pengumuman',
+        'announcements' => 'storage/pengumuman',
+        'notice' => 'storage/pengumuman',
+        'notices' => 'storage/pengumuman',
 
-        'absensi' => 'uploads/absensi',
-        'attendance' => 'uploads/absensi',
-        'selfie' => 'uploads/absensi',
+        'absensi' => 'storage/absensi',
+        'attendance' => 'storage/absensi',
+        'selfie' => 'storage/absensi',
 
-        'room_chat' => 'uploads/room_chat',
-        'chat' => 'uploads/room_chat',
+        'room_chat' => 'storage/room_chat',
+        'chat' => 'storage/room_chat',
 
-        'cuti' => 'uploads/cuti',
-        'leave' => 'uploads/cuti',
+        'cuti' => 'storage/cuti',
+        'leave' => 'storage/cuti',
 
-        'izin_keluar' => 'uploads/izin_keluar',
-        'izin' => 'uploads/izin_keluar',
+        'izin_keluar' => 'storage/izin_keluar',
+        'izin' => 'storage/izin_keluar',
 
-        'medical_claims' => 'uploads/medical_claims',
-        'medical_claim' => 'uploads/medical_claims',
-        'klaim_medis' => 'uploads/medical_claims',
+        'medical_claims' => 'storage/medical_claim',
+        'medical_claim' => 'storage/medical_claim',
+        'klaim_medis' => 'storage/medical_claim',
 
-        'performance' => 'uploads/performance',
-        'performance_management' => 'uploads/performance',
+        'performance' => 'storage/performance',
+        'performance_management' => 'storage/performance',
 
-        'tiket_hr' => 'uploads/tiket_hr',
-        'hr_ticket' => 'uploads/tiket_hr',
-        'hr_tickets' => 'uploads/tiket_hr',
+        'tiket_hr' => 'storage/tiket_hr',
+        'hr_ticket' => 'storage/tiket_hr',
+        'hr_tickets' => 'storage/tiket_hr',
 
-        'peraturan_perusahaan' => 'uploads/peraturan_perusahaan',
-        'company_regulations' => 'uploads/peraturan_perusahaan',
-        'regulations' => 'uploads/peraturan_perusahaan',
+        'peraturan_perusahaan' => 'storage/peraturan_perusahaan',
+        'company_regulations' => 'storage/peraturan_perusahaan',
+        'regulations' => 'storage/peraturan_perusahaan',
 
-        'slip_gaji' => 'uploads/slip_gaji',
-        'pay_slip' => 'uploads/slip_gaji',
-        'pay_slips' => 'uploads/slip_gaji',
+        'slip_gaji' => 'storage/slip_gaji',
+        'pay_slip' => 'storage/slip_gaji',
+        'pay_slips' => 'storage/slip_gaji',
 
-        'profil' => 'uploads/profil',
-        'profile' => 'uploads/profil',
-        'avatar' => 'uploads/profil',
+        'profil' => 'storage/profil',
+        'profile' => 'storage/profil',
+        'avatar' => 'storage/profil',
 
-        'perusahaan' => 'uploads/perusahaan',
-        'company' => 'uploads/perusahaan',
+        'perusahaan' => 'storage/perusahaan',
+        'company' => 'storage/perusahaan',
     );
 
     public static function baseDir()
@@ -59,7 +65,7 @@ class UploadStorage
         $feature = self::sanitizeFeature($feature);
         $relative = isset(self::$featureDirs[$feature])
             ? self::$featureDirs[$feature]
-            : ('uploads/' . $feature);
+            : (self::STORAGE_ROOT . '/' . $feature);
         self::ensureDir($relative);
         return $relative;
     }
@@ -139,6 +145,26 @@ class UploadStorage
         return 'https://hris.deswaintegragroup.id/HRM';
     }
 
+    /**
+     * Ambil bagian path mulai dari folder lampiran terkelola
+     * (`uploads/` lama atau `storage/` baru), tanpa prefix host/absolut.
+     */
+    public static function managedRelativePath($path)
+    {
+        $path = str_replace('\\', '/', (string)$path);
+        $best = false;
+        foreach (array(self::LEGACY_ROOT . '/', self::STORAGE_ROOT . '/') as $root) {
+            $pos = strpos($path, $root);
+            while ($pos !== false && $pos > 0 && $path[$pos - 1] !== '/') {
+                $pos = strpos($path, $root, $pos + 1);
+            }
+            if ($pos !== false && ($best === false || $pos < $best)) {
+                $best = $pos;
+            }
+        }
+        return $best === false ? ltrim($path, '/') : substr($path, $best);
+    }
+
     public static function normalizeAttachmentUrl($path)
     {
         $path = trim(str_replace('\\', '/', (string)$path));
@@ -151,11 +177,7 @@ class UploadStorage
         }
         $path = preg_replace('#^/var/www/html/HRM/?#i', '', $path);
         $path = preg_replace('#^[A-Za-z]:/laragon/www/HumanResourceManagementSystem/?#i', '', $path);
-        $path = ltrim($path, '/');
-        $pos = strpos($path, 'uploads/');
-        if ($pos !== false) {
-            $path = substr($path, $pos);
-        }
+        $path = self::managedRelativePath(ltrim($path, '/'));
         if ($path === '') {
             return null;
         }
@@ -306,38 +328,57 @@ class UploadStorage
         }
         $path = ltrim($path, '/');
         $base = realpath(self::baseDir());
-        $abs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
-        if ($abs !== false && $base !== false && strpos($abs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($abs)) {
-            return $abs;
+
+        foreach (self::candidatePaths($path) as $candidate) {
+            $abs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $candidate));
+            if ($abs !== false && $base !== false && strpos($abs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($abs)) {
+                return $abs;
+            }
         }
 
-        // Backward compat: old selfies stored in storage/selfies
-        $oldBase = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies');
-        $oldAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'selfies' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
+        // Backward compat: selfie lama yang tersimpan langsung di storage/selfies.
+        $oldBase = realpath(self::baseDir() . DIRECTORY_SEPARATOR . self::STORAGE_ROOT . DIRECTORY_SEPARATOR . 'selfies');
+        $oldAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . self::STORAGE_ROOT . DIRECTORY_SEPARATOR . 'selfies' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path));
         if ($oldAbs !== false && $oldBase !== false && strpos($oldAbs, $oldBase . DIRECTORY_SEPARATOR) === 0 && is_file($oldAbs)) {
             return $oldAbs;
         }
 
-        // Backward compat: legacy upload folders renamed to standardized feature folders.
-        $legacyMap = array(
-            'uploads/medical_claim/' => 'uploads/medical_claims/',
-            'uploads/pay_slip/' => 'uploads/slip_gaji/',
-            'uploads/regulations/' => 'uploads/peraturan_perusahaan/',
-        );
-        foreach ($legacyMap as $from => $to) {
-            if (strpos($path, $from) === 0) {
-                $mapped = $to . substr($path, strlen($from));
-                $mappedAbs = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $mapped));
-                if ($mappedAbs !== false && $base !== false && strpos($mappedAbs, $base . DIRECTORY_SEPARATOR) === 0 && is_file($mappedAbs)) {
-                    return $mappedAbs;
+        return null;
+    }
+
+    /** Kandidat path: path asli, versi storage baru, dan versi uploads lama. */
+    private static function candidatePaths($path)
+    {
+        $candidates = array($path);
+        foreach (self::legacyAliases() as $storagePrefix => $legacyPrefixes) {
+            foreach ($legacyPrefixes as $legacyPrefix) {
+                if (strpos($path, $storagePrefix . '/') === 0) {
+                    $candidates[] = $legacyPrefix . substr($path, strlen($storagePrefix));
+                }
+                if (strpos($path, $legacyPrefix . '/') === 0) {
+                    $candidates[] = $storagePrefix . substr($path, strlen($legacyPrefix));
                 }
             }
         }
+        return array_values(array_unique($candidates));
+    }
 
-        $alt = realpath(self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($path, '/')));
-        if ($alt !== false && is_file($alt)) {
-            return $alt;
-        }
-        return null;
+    /** Pemetaan folder storage baru ke folder uploads lama. */
+    private static function legacyAliases()
+    {
+        return array(
+            'storage/pengumuman' => array('uploads/pengumuman'),
+            'storage/absensi' => array('uploads/absensi'),
+            'storage/room_chat' => array('uploads/room_chat'),
+            'storage/cuti' => array('uploads/cuti'),
+            'storage/izin_keluar' => array('uploads/izin_keluar'),
+            'storage/medical_claim' => array('uploads/medical_claims', 'uploads/medical_claim'),
+            'storage/performance' => array('uploads/performance'),
+            'storage/tiket_hr' => array('uploads/tiket_hr'),
+            'storage/peraturan_perusahaan' => array('uploads/peraturan_perusahaan', 'uploads/regulations'),
+            'storage/slip_gaji' => array('uploads/slip_gaji', 'uploads/pay_slip'),
+            'storage/profil' => array('uploads/profil'),
+            'storage/perusahaan' => array('uploads/perusahaan'),
+        );
     }
 }

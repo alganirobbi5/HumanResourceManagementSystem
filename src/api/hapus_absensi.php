@@ -118,23 +118,20 @@ try {
 }
 
 /**
- * Hapus file foto selfie dari storage. Path divalidasi agar tidak keluar
- * dari direktori Config::SELFIE_STORAGE_DIR.
+ * Hapus file foto selfie dari storage. Path divalidasi oleh UploadStorage
+ * agar tidak keluar dari direktori project, baik untuk folder storage baru
+ * maupun folder uploads lama.
  */
 function hapusFileSelfie(array $paths)
 {
-    $base = realpath(Config::SELFIE_STORAGE_DIR);
-    if ($base === false) {
-        return;
-    }
+    require_once __DIR__ . '/../helper/UploadStorage.php';
     foreach ($paths as $relative) {
         $relative = (string)$relative;
         if ($relative === '') {
             continue;
         }
-        $target = realpath(Config::SELFIE_STORAGE_DIR . '/' .
-            str_replace(array('/', '\\'), DIRECTORY_SEPARATOR, $relative));
-        if ($target !== false && strpos($target, $base . DIRECTORY_SEPARATOR) === 0 && is_file($target)) {
+        $target = UploadStorage::resolvePath($relative);
+        if ($target !== null && is_file($target)) {
             @unlink($target);
         }
     }

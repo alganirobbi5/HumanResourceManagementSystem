@@ -118,7 +118,10 @@ function regSafePath($path)
         return $resolved;
     }
     $path = str_replace('\\', '/', (string)$path);
-    if ((strpos($path, 'uploads/regulations/') !== 0 && strpos($path, 'uploads/peraturan_perusahaan/') !== 0) || strpos($path, '..') !== false) {
+    if ((strpos($path, 'storage/peraturan_perusahaan/') !== 0
+        && strpos($path, 'uploads/regulations/') !== 0
+        && strpos($path, 'uploads/peraturan_perusahaan/') !== 0)
+        || strpos($path, '..') !== false) {
         return null;
     }
     $file = realpath(__DIR__ . '/../../' . $path);

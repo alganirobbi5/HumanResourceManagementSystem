@@ -14,7 +14,8 @@ require_once __DIR__ . '/../common/DBConnection.php';
 $path = isset($_GET['path']) ? trim((string)$_GET['path']) : '';
 $path = str_replace('\\', '/', $path);
 $path = preg_replace('#^/+#', '', $path);
-if ($path === '' || strpos($path, '..') !== false || strpos($path, 'uploads/') !== 0) {
+if ($path === '' || strpos($path, '..') !== false
+    || (strpos($path, 'uploads/') !== 0 && strpos($path, 'storage/') !== 0)) {
     http_response_code(404);
     exit;
 }
@@ -87,7 +88,7 @@ http_response_code($status);
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . (string)$length);
 header('X-Content-Type-Options: nosniff');
-$sensitive = preg_match('#^uploads/(absensi|slip_gaji|medical_claims|tiket_hr|profil)(/|$)#i', $path) === 1;
+$sensitive = preg_match('#^(?:uploads|storage)/(absensi|slip_gaji|medical_claims?|tiket_hr|profil)(/|$)#i', $path) === 1;
 header('Cache-Control: ' . ($sensitive ? 'private, no-store, max-age=0' : 'public, max-age=3600'));
 header('Accept-Ranges: bytes');
 if ($status === 206) {
