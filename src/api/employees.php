@@ -387,11 +387,50 @@ if ($method === 'POST') {
             Json::error('Akun admin tidak dapat dihapus', 403);
         }
 
+        $reason = '';
+        foreach (array('reason', 'alasan', 'keterangan') as $reasonKey) {
+            if (isset($data[$reasonKey]) && trim((string)$data[$reasonKey]) !== '') {
+                $reason = trim((string)$data[$reasonKey]);
+                break;
+            }
+        }
+        if ($reason === '') {
+            Json::error('Alasan penghapusan wajib diisi', 422);
+        }
+        if (mb_strlen($reason) > 500) {
+            Json::error('Alasan penghapusan maksimal 500 karakter', 422);
+        }
+
         $pdo = $db->getPdo();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $pdo->beginTransaction();
         try {
             $idPlaceholders = implode(',', array_fill(0, count($targetIds), '?'));
+            $service = new EmployeeAccountService($pdo);
+            $service->ensureDeletionColumns();
+
+            // Akun login tidak dihapus permanen agar pengguna yang masih login
+            // mendapat pesan "Akun tersebut telah dihapus oleh Admin".
+            $userStmt = $pdo->prepare('SELECT id FROM users WHERE employee_id IN (' . $idPlaceholders . ')');
+            $userStmt->execute($targetIds);
+            $userIds = array();
+            foreach ($userStmt->fetchAll(PDO::FETCH_ASSOC) as $userRow) {
+                $userIds[] = (int)$userRow['id'];
+            }
+            if ($userIds) {
+                $userPlaceholders = implode(',', array_fill(0, count($userIds), '?'));
+                $pdo->prepare(
+                    'UPDATE users SET is_active = 0, deleted_at = NOW(), deleted_reason = ?, deleted_by = ?, api_token = NULL
+                     WHERE id IN (' . $userPlaceholders . ')'
+                )->execute(array_merge(array($reason, (int)$user['id']), $userIds));
+                try {
+                    $pdo->prepare(
+                        'UPDATE user_tokens SET revoked_at = NOW() WHERE revoked_at IS NULL AND user_id IN (' . $userPlaceholders . ')'
+                    )->execute($userIds);
+                } catch (PDOException $e) {
+                }
+            }
+
             $pdo->prepare('DELETE FROM leave_leaders WHERE employee_id IN (' . $idPlaceholders . ')')
                 ->execute($targetIds);
             foreach (array('employee_leaves', 'leave_balances') as $table) {
@@ -405,13 +444,27 @@ if ($method === 'POST') {
                 } catch (PDOException $e) {
                 }
             }
-            $pdo->prepare('DELETE FROM users WHERE employee_id IN (' . $idPlaceholders . ') AND role = "employee"')
-                ->execute($targetIds);
             $deleteStmt = $pdo->prepare(
                 'DELETE FROM employees WHERE company_id = ? AND id IN (' . $idPlaceholders . ')'
             );
             $deleteStmt->execute(array_merge(array((int)$companyId), $targetIds));
             $deletedCount = $deleteStmt->rowCount();
+
+            try {
+                $audit = $pdo->prepare(
+                    'INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, before_data, after_data, created_at)
+                     VALUES (?, "employee_delete", "employee", ?, NULL, ?, NOW())'
+                );
+                foreach ($targetIds as $targetId) {
+                    $audit->execute(array(
+                        (int)$user['id'],
+                        (int)$targetId,
+                        json_encode(array('reason' => $reason), JSON_UNESCAPED_UNICODE)
+                    ));
+                }
+            } catch (PDOException $e) {
+            }
+
             $pdo->commit();
         } catch (Exception $e) {
             if ($pdo->inTransaction()) {
@@ -422,7 +475,8 @@ if ($method === 'POST') {
 
         Json::ok('Karyawan berhasil dihapus', array(
             'deleted_count' => (int)$deletedCount,
-            'deleted_ids' => $targetIds
+            'deleted_ids' => $targetIds,
+            'reason' => $reason
         ));
         exit;
     }
@@ -548,6 +602,12 @@ if ($companyId !== null) {
     $params[] = $companyId;
 }
 $sql .= ' WHERE 1 = 1';
+try {
+    if ($db->getPdo()->query("SHOW COLUMNS FROM users LIKE 'deleted_at'")->fetch()) {
+        $sql .= ' AND u.deleted_at IS NULL';
+    }
+} catch (PDOException $e) {
+}
 if ($companyId !== null) {
     $sql .= ' AND e.company_id = ?';
     $params[] = $companyId;

@@ -231,6 +231,21 @@ if (!empty($data->username) && !empty($data->password)) {
         $existingUser = $roleStmt->fetch(PDO::FETCH_ASSOC);
         $isSuperLogin = $existingUser && $existingUser['role'] === 'super_admin';
 
+        // Akun yang sudah dihapus Admin tidak boleh login lagi.
+        try {
+            $deletedStmt = $pdo->prepare('SELECT 1 FROM users WHERE username = ? AND deleted_at IS NOT NULL LIMIT 1');
+            $deletedStmt->execute([$username]);
+            if ($deletedStmt->fetchColumn()) {
+                http_response_code(401);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Akun tersebut telah dihapus oleh Admin'
+                ]);
+                exit;
+            }
+        } catch (PDOException $e) {
+        }
+
         $company = null;
         if (!$isSuperLogin) {
             if ($companyCode === '') {

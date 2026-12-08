@@ -24,6 +24,25 @@ class EmployeeAccountService
         return (bool)$this->pdo->query("SHOW TABLES LIKE '" . $table . "'")->fetchColumn();
     }
 
+    /** Kolom penanda akun yang dihapus Admin (dibuat otomatis bila migrasi belum jalan). */
+    public function ensureDeletionColumns()
+    {
+        $columns = array(
+            'deleted_at' => 'DATETIME NULL DEFAULT NULL',
+            'deleted_reason' => 'TEXT NULL',
+            'deleted_by' => 'INT(11) NULL DEFAULT NULL',
+        );
+        foreach ($columns as $column => $definition) {
+            if ($this->hasColumn('users', $column)) {
+                continue;
+            }
+            try {
+                $this->pdo->exec('ALTER TABLE `users` ADD COLUMN `' . $column . '` ' . $definition);
+            } catch (PDOException $e) {
+            }
+        }
+    }
+
     private function phoneColumn()
     {
         foreach (array('mobile_no', 'phone', 'contact', 'no_hp') as $column) {
@@ -250,6 +269,9 @@ class EmployeeAccountService
         if ($email === '' || strlen($email) > 30) {
             throw new InvalidArgumentException('email wajib diisi (maksimal 30 karakter)');
         }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new InvalidArgumentException('Format email tidak valid');
+        }
         if (strlen($mobileNo) > 15) {
             throw new InvalidArgumentException('phone maksimal 15 karakter');
         }
@@ -440,6 +462,9 @@ class EmployeeAccountService
         $email = $pick(array('email'));
         if ($email !== null && strlen($email) > 30) {
             throw new InvalidArgumentException('email maksimal 30 karakter');
+        }
+        if ($email !== null && $email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new InvalidArgumentException('Format email tidak valid');
         }
         $phone = null;
         foreach (array('mobile_no', 'phone', 'contact', 'no_hp', 'whatsapp', 'number') as $phoneKey) {

@@ -534,11 +534,38 @@ class Auth
         }
     }
 
+    /** Pesan khusus bila Bearer token milik akun yang sudah dihapus Admin. */
+    private static function deletedAccountMessage()
+    {
+        $token = self::tokenFromRequest();
+        if ($token === null) {
+            return null;
+        }
+        try {
+            $db = new DBConnection();
+            $row = $db->selectOne(
+                'SELECT u.deleted_at FROM user_tokens t
+                 INNER JOIN users u ON u.id = t.user_id
+                 WHERE t.token = ? AND u.deleted_at IS NOT NULL LIMIT 1',
+                array($token)
+            );
+            if ($row) {
+                return 'Akun tersebut telah dihapus oleh Admin';
+            }
+        } catch (Exception $e) {
+        }
+        return null;
+    }
+
     /** Untuk endpoint JSON: hentikan dengan 401 bila belum login. */
     public static function requireApi()
     {
         $u = self::identify();
         if (!$u) {
+            $deletedMessage = self::deletedAccountMessage();
+            if ($deletedMessage !== null) {
+                Json::error($deletedMessage, 401, array('status' => false, 'code' => 'ACCOUNT_DELETED'));
+            }
             Json::error('Sesi berakhir, silakan login ulang', 401, array('status' => false, 'code' => 'UNAUTHENTICATED'));
         }
         return $u;
