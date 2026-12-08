@@ -20,7 +20,9 @@ $companyId = Auth::companyId();
 $companyKeyValue = (int)$companyId;
 $userId = (int)Auth::userId();
 $employeeId = (int)(Auth::employeeId() ?? 0);
-$isHr = Auth::isHr() || Auth::isSlt();
+// Hanya HR/Admin yang boleh melihat seluruh tiket. SLT (Leader) adalah
+// pemohon, jadi hanya melihat tiket miliknya sendiri.
+$isHr = Auth::isHr();
 $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
