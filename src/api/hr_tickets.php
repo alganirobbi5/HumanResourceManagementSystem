@@ -970,6 +970,13 @@ try {
         $pdo->rollBack();
     }
     Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
+} catch (PDOException $e) {
+    // Detail database hanya dicatat di log server, jangan dikirim ke client.
+    if (isset($pdo) && $pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    error_log('hr_tickets.php: ' . $e->getMessage());
+    Json::error('Gagal memproses pengajuan administrasi', 500);
 } catch (RuntimeException $e) {
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
@@ -980,5 +987,5 @@ try {
         $pdo->rollBack();
     }
     error_log('hr_tickets.php: ' . $e->getMessage());
-    Json::error('Gagal memproses pengajuan administrasi: ' . $e->getMessage(), 500);
+    Json::error('Gagal memproses pengajuan administrasi', 500);
 }
