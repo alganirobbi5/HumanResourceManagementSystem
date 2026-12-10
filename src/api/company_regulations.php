@@ -593,8 +593,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
     } catch (RuntimeException $e) {
-        Json::error($e->getMessage(), 500);
+        error_log('company_regulations.php runtime: ' . $e->getMessage());
+        Json::error('Gagal memproses regulasi', 500);
     } catch (PDOException $e) {
+        error_log('company_regulations.php PDO: ' . $e->getMessage());
         Json::error('Gagal memproses regulasi', 500);
     }
 }

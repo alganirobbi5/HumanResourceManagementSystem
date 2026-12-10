@@ -954,7 +954,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Json::error($e->getMessage(), (int)$e->getCode() === 422 ? 422 : 400);
     } catch (RuntimeException $e) {
         error_log('pay_slips.php POST runtime: ' . $e->getMessage());
-        Json::error($e->getMessage(), 500);
+        Json::error('Gagal memproses slip gaji', 500);
     } catch (Throwable $e) {
         error_log('pay_slips.php POST: ' . $e->getMessage());
         Json::error('Gagal memproses slip gaji', 500);

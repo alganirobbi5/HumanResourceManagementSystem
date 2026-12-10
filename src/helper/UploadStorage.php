@@ -93,6 +93,10 @@ class UploadStorage
         $relativeDir = trim(str_replace('\\', '/', (string)$relativeDir), '/');
         $abs = self::baseDir() . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeDir);
         if (!is_dir($abs) && !@mkdir($abs, 0775, true) && !is_dir($abs)) {
+            // Sebagian server hanya mengizinkan mode yang lebih longgar.
+            @mkdir($abs, 0777, true);
+        }
+        if (!is_dir($abs)) {
             throw new RuntimeException('Gagal membuat folder upload: ' . $relativeDir, 500);
         }
         @chmod($abs, 0775);
