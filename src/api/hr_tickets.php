@@ -763,9 +763,17 @@ try {
             Json::error('Pengajuan administrasi tidak ditemukan', 404);
         }
         $currentStatus = strtolower(trim((string)(isset($ticket['status']) ? $ticket['status'] : 'pending')));
-        if (in_array($currentStatus, array('approved', 'rejected', 'completed', 'locked', 'closed'), true) || !empty($ticket['chat_locked'])) {
+        $sudahStatusSama = $currentStatus === $status && empty($ticket['chat_locked']);
+        if (!$sudahStatusSama && (in_array($currentStatus, array('approved', 'rejected', 'completed', 'locked', 'closed'), true) || !empty($ticket['chat_locked']))) {
             $pdo->rollBack();
             Json::error('Pengajuan sudah diproses atau tiket sudah ditutup', 409);
+        }
+        if ($sudahStatusSama) {
+            // Idempoten: menekan setujui ulang setelah respons pertama hilang
+            // tetap dianggap berhasil, bukan gagal.
+            $pdo->commit();
+            $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+            Json::ok('Pengajuan sudah diproses', array('data' => $row, 'ticket' => $row));
         }
 
         $pipeline = $status;
@@ -792,13 +800,18 @@ try {
         $ticket['status'] = $status;
         $label = $status === 'approved' ? 'Disetujui' : 'Ditolak';
         $ticketTitle = isset($ticket['title']) ? (string)$ticket['title'] : '';
-        ticketNotifyRequester(
-            $pdo,
-            $companyKeyValue,
-            $ticket,
-            'Pengajuan Administrasi ' . $label,
-            'Pengajuan ' . $ticketTitle . ' ' . strtolower($label) . ' oleh ' . $actorName
-        );
+        try {
+            ticketNotifyRequester(
+                $pdo,
+                $companyKeyValue,
+                $ticket,
+                'Pengajuan Administrasi ' . $label,
+                'Pengajuan ' . $ticketTitle . ' ' . strtolower($label) . ' oleh ' . $actorName
+            );
+        } catch (Throwable $e) {
+            // Notifikasi gagal tidak boleh membatalkan keputusan HR.
+            error_log('hr_tickets.php notify respond: ' . $e->getMessage());
+        }
         $pdo->commit();
 
         $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
@@ -875,13 +888,17 @@ try {
              WHERE id = ? AND company_id = ?'
         );
         $stmt->execute(array($userId > 0 ? $userId : null, $ticketId, $companyKeyValue));
-        ticketNotifyRequester(
-            $pdo,
-            $companyKeyValue,
-            $ticket,
-            'Tiket Administrasi Ditutup',
-            'Tiket ' . (string)($ticket['ticket_number'] ?? '') . ' telah ditutup oleh ' . $actorName
-        );
+        try {
+            ticketNotifyRequester(
+                $pdo,
+                $companyKeyValue,
+                $ticket,
+                'Tiket Administrasi Ditutup',
+                'Tiket ' . (string)($ticket['ticket_number'] ?? '') . ' telah ditutup oleh ' . $actorName
+            );
+        } catch (Throwable $e) {
+            error_log('hr_tickets.php notify close: ' . $e->getMessage());
+        }
         $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
         Json::ok('Tiket berhasil ditutup', array('data' => $row, 'ticket' => $row));
     }
