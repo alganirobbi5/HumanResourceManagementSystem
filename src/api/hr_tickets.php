@@ -687,7 +687,7 @@ try {
              (company_id, employee_id, user_id, admin_type, title, description, needed_date,
               attachment_name, attachment_path, attachment_mime, attachments_json, status,
               ticket_number, request_type, reason, pipeline_status, created_by, created_by_role, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "in_progress", ?, ?, NOW(), NOW())'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "submitted", ?, ?, NOW(), NOW())'
         );
         $stmt->execute(array(
             $companyKeyValue,
@@ -772,16 +772,20 @@ try {
             // Idempoten: menekan setujui ulang setelah respons pertama hilang
             // tetap dianggap berhasil, bukan gagal.
             $pdo->commit();
-            $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+            try {
+                $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+            } catch (Throwable $e) {
+                error_log('hr_tickets.php fetch respond ulang: ' . $e->getMessage());
+                $row = array('id' => $ticketId, 'status' => $status);
+            }
             Json::ok('Pengajuan sudah diproses', array('data' => $row, 'ticket' => $row));
         }
 
-        $pipeline = $status;
         $stmt = $pdo->prepare(
             'UPDATE hr_tickets
              SET status = ?, hr_reply_note = ?, hr_reply_file_name = ?, hr_reply_file_path = ?,
                  hr_reply_file_mime = ?, reply_attachments_json = ?, responded_by = ?, responded_at = NOW(),
-                 pipeline_status = ?, updated_at = NOW()
+                 updated_at = NOW()
              WHERE id = ? AND company_id = ?'
         );
         $stmt->execute(array(
@@ -792,7 +796,6 @@ try {
             $reply ? $reply['mime'] : null,
             $replyJson,
             $userId > 0 ? $userId : null,
-            $pipeline,
             $ticketId,
             $companyKeyValue
         ));
@@ -814,7 +817,14 @@ try {
         }
         $pdo->commit();
 
-        $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+        // Keputusan sudah tersimpan; kegagalan membaca ulang tidak boleh
+        // membuat HR melihat pesan gagal.
+        try {
+            $row = ticketFetchRow($pdo, $ticketId, $companyKeyValue);
+        } catch (Throwable $e) {
+            error_log('hr_tickets.php fetch respond: ' . $e->getMessage());
+            $row = array('id' => $ticketId, 'status' => $status);
+        }
         Json::ok('Pengajuan administrasi berhasil ' . strtolower($label), array(
             'data' => $row,
             'ticket' => $row
