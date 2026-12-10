@@ -49,6 +49,11 @@ function planRuteShape(array $row)
         'longitude' => isset($row['longitude']) && $row['longitude'] !== null
             ? (float)$row['longitude']
             : null,
+        'deskripsi' => (string)(isset($row['deskripsi']) ? $row['deskripsi'] : ''),
+        'edit_reason' => (string)(isset($row['edit_reason']) ? $row['edit_reason'] : ''),
+        'edited_at' => isset($row['edited_at']) && $row['edited_at'] !== null
+            ? (string)$row['edited_at']
+            : '',
     );
 }
 
@@ -91,13 +96,20 @@ function planRuteValidasi(array $data)
     if (($latitude === null) !== ($longitude === null)) {
         Json::error('latitude dan longitude harus diisi bersamaan', 422);
     }
-    return array($judul, $tanggal, $alamat, $latitude, $longitude);
+    $deskripsi = isset($data['deskripsi']) ? trim((string)$data['deskripsi']) : '';
+    if (mb_strlen($deskripsi) > 2000) {
+        Json::error('deskripsi maksimal 2000 karakter', 422);
+    }
+    return array($judul, $tanggal, $alamat, $latitude, $longitude, $deskripsi);
 }
 
 try {
     foreach (array(
         'latitude' => 'DECIMAL(10,7) NULL',
         'longitude' => 'DECIMAL(10,7) NULL',
+        'deskripsi' => 'TEXT NULL',
+        'edit_reason' => 'TEXT NULL',
+        'edited_at' => 'DATETIME NULL',
     ) as $kolom => $definisi) {
         try {
             $dbPdo = $db->getPdo();
@@ -142,12 +154,12 @@ try {
     $action = isset($data['action']) ? trim((string)$data['action']) : 'create';
 
     if ($action === 'create') {
-        list($judul, $tanggal, $alamat, $latitude, $longitude) = planRuteValidasi($data);
+        list($judul, $tanggal, $alamat, $latitude, $longitude, $deskripsi) = planRuteValidasi($data);
         $newId = $db->insert(
             'INSERT INTO plan_rute
                 (company_id, user_id, employee_id, judul, tanggal, alamat,
-                 latitude, longitude, created_by_name, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())',
+                 latitude, longitude, deskripsi, created_by_name, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())',
             array(
                 $companyId,
                 $userId,
@@ -157,6 +169,7 @@ try {
                 $alamat,
                 $latitude,
                 $longitude,
+                $deskripsi,
                 mb_substr($displayName, 0, 120),
             )
         );
@@ -185,13 +198,29 @@ try {
     }
 
     if ($action === 'update') {
-        list($judul, $tanggal, $alamat, $latitude, $longitude) = planRuteValidasi($data);
+        $alasan = isset($data['edit_reason']) ? trim((string)$data['edit_reason']) : '';
+        if ($alasan === '') {
+            Json::error('Alasan perubahan wajib diisi', 422);
+        }
+        if (mb_strlen($alasan) > 500) {
+            Json::error('Alasan perubahan maksimal 500 karakter', 422);
+        }
+        list($judul, $tanggal, $alamat, $latitude, $longitude, $deskripsi) = planRuteValidasi($data);
         $db->run(
             'UPDATE plan_rute
              SET judul = ?, tanggal = ?, alamat = ?, latitude = ?, longitude = ?,
-                 updated_at = NOW()
+                 deskripsi = ?, edit_reason = ?, edited_at = NOW(), updated_at = NOW()
              WHERE id = ?',
-            array($judul, $tanggal, $alamat, $latitude, $longitude, $id)
+            array(
+                $judul,
+                $tanggal,
+                $alamat,
+                $latitude,
+                $longitude,
+                $deskripsi,
+                $alasan,
+                $id,
+            )
         );
         Json::ok('Route Plan berhasil diperbarui');
     }
