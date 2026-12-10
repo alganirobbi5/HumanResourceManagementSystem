@@ -43,6 +43,12 @@ function planRuteShape(array $row)
         'updated_at' => isset($row['updated_at']) && $row['updated_at'] !== null
             ? (string)$row['updated_at']
             : '',
+        'latitude' => isset($row['latitude']) && $row['latitude'] !== null
+            ? (float)$row['latitude']
+            : null,
+        'longitude' => isset($row['longitude']) && $row['longitude'] !== null
+            ? (float)$row['longitude']
+            : null,
     );
 }
 
@@ -68,10 +74,43 @@ function planRuteValidasi(array $data)
     if ($alamat === '' || mb_strlen($alamat) > 1000) {
         Json::error('alamat wajib diisi (maksimal 1000 karakter)', 422);
     }
-    return array($judul, $tanggal, $alamat);
+    $latitude = null;
+    $longitude = null;
+    if (isset($data['latitude']) && $data['latitude'] !== '' && $data['latitude'] !== null) {
+        $latitude = (float)$data['latitude'];
+        if ($latitude < -90 || $latitude > 90) {
+            Json::error('latitude tidak valid', 422);
+        }
+    }
+    if (isset($data['longitude']) && $data['longitude'] !== '' && $data['longitude'] !== null) {
+        $longitude = (float)$data['longitude'];
+        if ($longitude < -180 || $longitude > 180) {
+            Json::error('longitude tidak valid', 422);
+        }
+    }
+    if (($latitude === null) !== ($longitude === null)) {
+        Json::error('latitude dan longitude harus diisi bersamaan', 422);
+    }
+    return array($judul, $tanggal, $alamat, $latitude, $longitude);
 }
 
 try {
+    foreach (array(
+        'latitude' => 'DECIMAL(10,7) NULL',
+        'longitude' => 'DECIMAL(10,7) NULL',
+    ) as $kolom => $definisi) {
+        try {
+            $stmtKolom = $pdo->prepare('SHOW COLUMNS FROM plan_rute LIKE ?');
+            $stmtKolom->execute(array($kolom));
+            if ($stmtKolom->fetch() === false) {
+                $pdo->exec(
+                    'ALTER TABLE plan_rute ADD COLUMN `' . $kolom . '` ' . $definisi
+                );
+            }
+        } catch (PDOException $e) {
+        }
+    }
+
     if ($method === 'GET') {
         if ($isHr && $companyId !== null) {
             $rows = $db->selectAll(
@@ -94,16 +133,20 @@ try {
         ));
     }
 
+    if ($isHr) {
+        Json::error('HR hanya dapat melihat Route Plan', 403);
+    }
+
     $data = Json::readRequest();
     $action = isset($data['action']) ? trim((string)$data['action']) : 'create';
 
     if ($action === 'create') {
-        list($judul, $tanggal, $alamat) = planRuteValidasi($data);
+        list($judul, $tanggal, $alamat, $latitude, $longitude) = planRuteValidasi($data);
         $newId = $db->insert(
             'INSERT INTO plan_rute
                 (company_id, user_id, employee_id, judul, tanggal, alamat,
-                 created_by_name, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
+                 latitude, longitude, created_by_name, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())',
             array(
                 $companyId,
                 $userId,
@@ -111,6 +154,8 @@ try {
                 $judul,
                 $tanggal,
                 $alamat,
+                $latitude,
+                $longitude,
                 mb_substr($displayName, 0, 120),
             )
         );
@@ -139,12 +184,13 @@ try {
     }
 
     if ($action === 'update') {
-        list($judul, $tanggal, $alamat) = planRuteValidasi($data);
+        list($judul, $tanggal, $alamat, $latitude, $longitude) = planRuteValidasi($data);
         $db->run(
             'UPDATE plan_rute
-             SET judul = ?, tanggal = ?, alamat = ?, updated_at = NOW()
+             SET judul = ?, tanggal = ?, alamat = ?, latitude = ?, longitude = ?,
+                 updated_at = NOW()
              WHERE id = ?',
-            array($judul, $tanggal, $alamat, $id)
+            array($judul, $tanggal, $alamat, $latitude, $longitude, $id)
         );
         Json::ok('Route Plan berhasil diperbarui');
     }
