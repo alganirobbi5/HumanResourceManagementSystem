@@ -687,7 +687,7 @@ try {
              (company_id, employee_id, user_id, admin_type, title, description, needed_date,
               attachment_name, attachment_path, attachment_mime, attachments_json, status,
               ticket_number, request_type, reason, pipeline_status, created_by, created_by_role, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "submitted", ?, ?, NOW(), NOW())'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, "in_progress", ?, ?, NOW(), NOW())'
         );
         $stmt->execute(array(
             $companyKeyValue,
