@@ -266,7 +266,20 @@ class UploadStorage
         if (strlen($bytes) > $maxBytes) {
             throw new InvalidArgumentException('Ukuran file terlalu besar', 422);
         }
-        $relativeDir = self::featureDir($feature);
+        try {
+            $relativeDir = self::featureDir($feature);
+            return self::writeBytesTo($original, $bytes, $relativeDir, $mimeHint);
+        } catch (RuntimeException $e) {
+            // Folder storage tidak dapat ditulis (izin server): pakai folder
+            // uploads lama yang tetap dibaca aplikasi.
+            error_log('UploadStorage fallback: ' . $e->getMessage());
+            $relativeDir = self::LEGACY_ROOT . '/' . self::sanitizeFeature($feature);
+            return self::writeBytesTo($original, $bytes, $relativeDir, $mimeHint);
+        }
+    }
+
+    private static function writeBytesTo($original, $bytes, $relativeDir, $mimeHint)
+    {
         $absDir = self::ensureDir($relativeDir);
         $storedName = self::uniqueName($original);
         $dest = $absDir . DIRECTORY_SEPARATOR . $storedName;
