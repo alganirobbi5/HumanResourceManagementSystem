@@ -114,7 +114,7 @@ try {
                 mb_substr($displayName, 0, 120),
             )
         );
-        Json::ok('Plan Rute berhasil dibuat', array(
+        Json::ok('Route Plan berhasil dibuat', array(
             'data' => array('id' => (int)$newId),
         ));
     }
@@ -125,7 +125,7 @@ try {
     }
     $row = $db->selectOne('SELECT * FROM plan_rute WHERE id = ? LIMIT 1', array($id));
     if (!$row) {
-        Json::error('Plan Rute tidak ditemukan', 404);
+        Json::error('Route Plan tidak ditemukan', 404);
     }
     $pemilik = (int)$row['user_id'] === $userId;
     $perusahaanSama = $companyId !== null
@@ -146,16 +146,16 @@ try {
              WHERE id = ?',
             array($judul, $tanggal, $alamat, $id)
         );
-        Json::ok('Plan Rute berhasil diperbarui');
+        Json::ok('Route Plan berhasil diperbarui');
     }
 
     if ($action === 'delete') {
         $db->run('DELETE FROM plan_rute WHERE id = ?', array($id));
-        Json::ok('Plan Rute berhasil dihapus');
+        Json::ok('Route Plan berhasil dihapus');
     }
 
     Json::error('Aksi tidak dikenal', 400);
 } catch (PDOException $e) {
     error_log('plan_rute.php: ' . $e->getMessage());
-    Json::error('Gagal memproses Plan Rute', 500);
+    Json::error('Gagal memproses Route Plan', 500);
 }
