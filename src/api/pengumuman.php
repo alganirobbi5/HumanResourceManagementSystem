@@ -44,6 +44,178 @@ try {
         }
     }
 
+    $method = $_SERVER['REQUEST_METHOD'];
+    $action = isset($_GET['action']) ? trim((string)$_GET['action']) : '';
+    $namaPengguna = trim((string)(isset($user['display_name']) ? $user['display_name'] : ''));
+    if ($namaPengguna === '') {
+        $namaPengguna = trim((string)(isset($user['username']) ? $user['username'] : ''));
+    }
+    if ($namaPengguna === '') {
+        $namaPengguna = 'Karyawan';
+    }
+
+    // Like & komentar pengumuman (dibuat otomatis bila belum ada).
+    $pdo->exec('CREATE TABLE IF NOT EXISTS notice_likes (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        notice_id INT NOT NULL,
+        user_id INT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_notice_likes (notice_id, user_id),
+        KEY idx_notice_likes_notice (notice_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS notice_comments (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        notice_id INT NOT NULL,
+        user_id INT NOT NULL,
+        comment TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_notice_comments_notice (notice_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+
+    $bisaAksesNotice = function (int $noticeId) use (
+        $pdo,
+        $isSuperAdmin,
+        $isHrUser,
+        $companyId,
+        $employeeId,
+        $userId,
+        $effectiveDivisionId
+    ): bool {
+        if ($noticeId <= 0) {
+            return false;
+        }
+        $stmt = $pdo->prepare(
+            'SELECT id, company_id, target_type, target_division_id
+             FROM notices WHERE id = ? LIMIT 1'
+        );
+        $stmt->execute(array($noticeId));
+        $notice = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$notice) {
+            return false;
+        }
+        if ($isSuperAdmin) {
+            return true;
+        }
+        $noticeCompany = $notice['company_id'] !== null
+            ? (int)$notice['company_id']
+            : null;
+        if ($companyId !== null) {
+            if ($noticeCompany !== null && $noticeCompany !== (int)$companyId) {
+                return false;
+            }
+        } elseif ($noticeCompany !== null) {
+            return false;
+        }
+        if ($isHrUser) {
+            return true;
+        }
+        $target = strtolower(trim((string)(isset($notice['target_type']) ? $notice['target_type'] : 'all')));
+        if ($target === '' || $target === 'all') {
+            return true;
+        }
+        if ($target === 'division') {
+            return (int)$notice['target_division_id'] === (int)$effectiveDivisionId;
+        }
+        if ($target === 'selected') {
+            $cek = $pdo->prepare(
+                'SELECT 1 FROM notice_targets
+                 WHERE notice_id = ? AND (employee_id = ? OR user_id = ?) LIMIT 1'
+            );
+            $cek->execute(array($noticeId, (int)$employeeId, (int)$userId));
+            return (bool)$cek->fetchColumn();
+        }
+        return true;
+    };
+
+    if ($method === 'POST') {
+        if (!$user || $userId <= 0) {
+            Json::error('Silakan login terlebih dahulu', 401);
+        }
+        $body = Json::readRequest();
+        $aksi = isset($body['action']) ? trim((string)$body['action']) : '';
+        $noticeId = isset($body['id'])
+            ? (int)$body['id']
+            : (isset($body['notice_id']) ? (int)$body['notice_id'] : 0);
+        if (!$bisaAksesNotice($noticeId)) {
+            Json::error('Pengumuman tidak ditemukan', 404);
+        }
+
+        if ($aksi === 'toggle_like' || $aksi === 'like' || $aksi === 'unlike') {
+            $stmt = $pdo->prepare(
+                'SELECT id FROM notice_likes WHERE notice_id = ? AND user_id = ? LIMIT 1'
+            );
+            $stmt->execute(array($noticeId, $userId));
+            $existing = $stmt->fetchColumn();
+            $liked = false;
+            if ($existing) {
+                $pdo->prepare('DELETE FROM notice_likes WHERE id = ?')
+                    ->execute(array((int)$existing));
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO notice_likes (notice_id, user_id) VALUES (?, ?)'
+                )->execute(array($noticeId, $userId));
+                $liked = true;
+            }
+            $countStmt = $pdo->prepare(
+                'SELECT COUNT(*) FROM notice_likes WHERE notice_id = ?'
+            );
+            $countStmt->execute(array($noticeId));
+            Json::ok($liked ? 'Disukai' : 'Batal suka', array(
+                'liked' => $liked,
+                'likes_count' => (int)$countStmt->fetchColumn(),
+            ));
+        }
+
+        if ($aksi === 'comment') {
+            $komentar = isset($body['comment']) ? trim((string)$body['comment']) : '';
+            if ($komentar === '' || mb_strlen($komentar) > 1000) {
+                Json::error('Komentar wajib diisi (maksimal 1000 karakter)', 422);
+            }
+            $pdo->prepare(
+                'INSERT INTO notice_comments (notice_id, user_id, comment) VALUES (?, ?, ?)'
+            )->execute(array($noticeId, $userId, $komentar));
+            $commentId = (int)$pdo->lastInsertId();
+            $countStmt = $pdo->prepare(
+                'SELECT COUNT(*) FROM notice_comments WHERE notice_id = ?'
+            );
+            $countStmt->execute(array($noticeId));
+            Json::ok('Komentar terkirim', array(
+                'data' => array(
+                    'id' => $commentId,
+                    'user_id' => $userId,
+                    'nama' => $namaPengguna,
+                    'comment' => $komentar,
+                    'created_at' => date('Y-m-d H:i:s'),
+                ),
+                'comments_count' => (int)$countStmt->fetchColumn(),
+            ));
+        }
+
+        Json::error('Aksi tidak dikenal', 400);
+    }
+
+    if ($method === 'GET' && $action === 'comments') {
+        if (!$user || $userId <= 0) {
+            Json::error('Silakan login terlebih dahulu', 401);
+        }
+        $noticeId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+        if (!$bisaAksesNotice($noticeId)) {
+            Json::error('Pengumuman tidak ditemukan', 404);
+        }
+        $stmt = $pdo->prepare(
+            'SELECT c.id, c.user_id, c.comment, c.created_at,
+                    COALESCE(NULLIF(TRIM(CONCAT(e.first_name, " ", e.last_name)), ""), u.username, "Karyawan") AS nama
+             FROM notice_comments c
+             LEFT JOIN users u ON u.id = c.user_id
+             LEFT JOIN employees e ON e.id = u.employee_id
+             WHERE c.notice_id = ?
+             ORDER BY c.id ASC
+             LIMIT 500'
+        );
+        $stmt->execute(array($noticeId));
+        Json::ok('OK', array('data' => $stmt->fetchAll(PDO::FETCH_ASSOC)));
+    }
+
     $fields = 'n.id, n.subject AS title, n.description AS message, n.notice_date AS created_at,
                 COALESCE(c.company_name, "Semua Perusahaan") AS company_name, n.company_id,
                 COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number,
@@ -142,6 +314,39 @@ try {
         }
     }
 
+    $likeCounts = array();
+    $commentCounts = array();
+    $likedByMe = array();
+    if (!empty($noticeIds)) {
+        $inPlaceholders = implode(',', array_fill(0, count($noticeIds), '?'));
+        $s = $pdo->prepare(
+            'SELECT notice_id, COUNT(*) AS total FROM notice_likes
+             WHERE notice_id IN (' . $inPlaceholders . ') GROUP BY notice_id'
+        );
+        $s->execute($noticeIds);
+        foreach ($s->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $likeCounts[(int)$r['notice_id']] = (int)$r['total'];
+        }
+        $s = $pdo->prepare(
+            'SELECT notice_id, COUNT(*) AS total FROM notice_comments
+             WHERE notice_id IN (' . $inPlaceholders . ') GROUP BY notice_id'
+        );
+        $s->execute($noticeIds);
+        foreach ($s->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $commentCounts[(int)$r['notice_id']] = (int)$r['total'];
+        }
+        if ($userId > 0) {
+            $s = $pdo->prepare(
+                'SELECT notice_id FROM notice_likes
+                 WHERE user_id = ? AND notice_id IN (' . $inPlaceholders . ')'
+            );
+            $s->execute(array_merge(array($userId), $noticeIds));
+            foreach ($s->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $likedByMe[(int)$r['notice_id']] = true;
+            }
+        }
+    }
+
     $data = array();
     foreach ($rows as $row) {
         $row['target_type'] = isset($row['target_type']) ? (string)$row['target_type'] : 'all';
@@ -181,6 +386,9 @@ try {
             }
         }
         $nid = (int)$row['id'];
+        $row['likes_count'] = isset($likeCounts[$nid]) ? $likeCounts[$nid] : 0;
+        $row['comments_count'] = isset($commentCounts[$nid]) ? $commentCounts[$nid] : 0;
+        $row['liked_by_me'] = isset($likedByMe[$nid]);
         $targets = isset($targetsByNotice[$nid]) ? $targetsByNotice[$nid] : array();
         // support both shapes: precomputed or raw list
         if (isset($targets['recipients'])) {
