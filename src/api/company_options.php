@@ -73,7 +73,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($group === '') {
                 Json::error('option_group tidak valid', 422);
             }
-            $label = isset($body['label']) ? (string)$body['label'] : '';
+            $label = isset($body['label'])
+                ? (string)$body['label']
+                : (isset($body['value'])
+                    ? (string)$body['value']
+                    : (isset($body['name']) ? (string)$body['name'] : ''));
             $saved = $service->add(
                 $companyId,
                 $group,
@@ -89,7 +93,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $groupInput = isset($body['option_group']) ? (string)$body['option_group']
                 : (isset($body['group']) ? (string)$body['group'] : '');
             $group = CompanyOptionService::resolveGroup($groupInput);
-            $label = isset($body['label']) ? (string)$body['label'] : '';
+            $label = isset($body['label'])
+                ? (string)$body['label']
+                : (isset($body['value'])
+                    ? (string)$body['value']
+                    : (isset($body['name']) ? (string)$body['name'] : ''));
             $deleted = $service->delete($companyId, $group, $id, $label);
             companyOptionsRespond($service, $companyId, '', array('deleted' => $deleted));
         }
