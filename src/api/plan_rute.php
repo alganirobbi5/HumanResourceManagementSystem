@@ -100,10 +100,11 @@ try {
         'longitude' => 'DECIMAL(10,7) NULL',
     ) as $kolom => $definisi) {
         try {
-            $stmtKolom = $pdo->prepare('SHOW COLUMNS FROM plan_rute LIKE ?');
+            $dbPdo = $db->getPdo();
+            $stmtKolom = $dbPdo->prepare('SHOW COLUMNS FROM plan_rute LIKE ?');
             $stmtKolom->execute(array($kolom));
             if ($stmtKolom->fetch() === false) {
-                $pdo->exec(
+                $dbPdo->exec(
                     'ALTER TABLE plan_rute ADD COLUMN `' . $kolom . '` ' . $definisi
                 );
             }
@@ -202,6 +203,9 @@ try {
 
     Json::error('Aksi tidak dikenal', 400);
 } catch (PDOException $e) {
+    error_log('plan_rute.php: ' . $e->getMessage());
+    Json::error('Gagal memproses Route Plan', 500);
+} catch (Throwable $e) {
     error_log('plan_rute.php: ' . $e->getMessage());
     Json::error('Gagal memproses Route Plan', 500);
 }
