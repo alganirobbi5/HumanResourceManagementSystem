@@ -222,7 +222,18 @@ class UploadStorage
         if ($size !== false && $size > $maxBytes) {
             throw new InvalidArgumentException('Ukuran file terlalu besar', 422);
         }
-        $relativeDir = self::featureDir($feature);
+        try {
+            $relativeDir = self::featureDir($feature);
+            return self::moveUploadTo($tmp, $original, $relativeDir, $size, isset($file['type']) ? (string)$file['type'] : '');
+        } catch (RuntimeException $e) {
+            error_log('UploadStorage fallback: ' . $e->getMessage());
+            $relativeDir = self::LEGACY_ROOT . '/' . self::sanitizeFeature($feature);
+            return self::moveUploadTo($tmp, $original, $relativeDir, $size, isset($file['type']) ? (string)$file['type'] : '');
+        }
+    }
+
+    private static function moveUploadTo($tmp, $original, $relativeDir, $size, $mimeHint)
+    {
         $absDir = self::ensureDir($relativeDir);
         $storedName = self::uniqueName($original);
         $dest = $absDir . DIRECTORY_SEPARATOR . $storedName;
@@ -233,7 +244,7 @@ class UploadStorage
             }
         }
         @chmod($dest, 0644);
-        $mime = isset($file['type']) ? trim((string)$file['type']) : '';
+        $mime = trim((string)$mimeHint);
         if ($mime === '' || strpos($mime, '/') === false) {
             $mime = function_exists('mime_content_type') ? (string)@mime_content_type($dest) : '';
         }
