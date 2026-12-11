@@ -566,6 +566,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $hrNotes = isset($body['hr_notes']) ? trim((string)$body['hr_notes']) : '';
 
+            // Setujui/Tolak wajib nominal + alasan; Jeda boleh kosong.
+            if (in_array($status, array('approved', 'rejected'), true)) {
+                if (!$hasApproved) {
+                    throw new InvalidArgumentException(
+                        'Nominal wajib diisi untuk Setujui atau Tolak',
+                        422
+                    );
+                }
+                if ($hrNotes === '') {
+                    throw new InvalidArgumentException(
+                        'Alasan wajib diisi untuk Setujui atau Tolak',
+                        422
+                    );
+                }
+            }
+
             $stmt = $pdo->prepare(
                 'UPDATE medical_claims
                  SET status = ?, approved_amount = ?, hr_notes = ?, reviewed_by_name = ?, reviewed_at = NOW(),
