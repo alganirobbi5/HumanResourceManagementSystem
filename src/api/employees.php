@@ -11,6 +11,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../common/Auth.php';
+
+// Semua error tetap dikembalikan sebagai JSON yang rapi.
+set_exception_handler(function ($e) {
+    error_log('employees.php: ' . $e->getMessage());
+    if (!headers_sent()) {
+        http_response_code(500);
+        header('Content-Type: application/json; charset=UTF-8');
+    }
+    echo json_encode(array(
+        'success' => false,
+        'status' => 'error',
+        'message' => 'Gagal memproses permintaan karyawan',
+    ));
+    exit;
+});
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/CompanyMasterService.php';
@@ -195,12 +210,22 @@ if ($isUpdate) {
     if ($employeeId <= 0) {
         Json::error('employee_id wajib diisi', 422);
     }
-    $existing = employeesFetchRow($db, $employeeId, $companyId);
+    try {
+        $existing = employeesFetchRow($db, $employeeId, $companyId);
+    } catch (Throwable $e) {
+        // Skema lama bisa kehilangan sebagian kolom; cukup pastikan ada.
+        error_log('employees.php fetch existing: ' . $e->getMessage());
+        $existing = $db->selectOne(
+            'SELECT id FROM employees WHERE id = ? LIMIT 1',
+            array((int)$employeeId)
+        );
+    }
     if (!$existing) {
         Json::error('Karyawan tidak ditemukan', 404);
     }
     $fieldMap = array(
         'full_name' => 'full_name',
+        'nama_lengkap' => 'full_name',
         'first_name' => 'first_name',
         'last_name' => 'last_name',
         'username' => 'username',
@@ -277,7 +302,12 @@ if ($isUpdate) {
     try {
         $service = new EmployeeAccountService();
         $service->update($employeeId, $payload);
-        $updated = employeesFetchRow($db, $employeeId, $companyId);
+        $updated = null;
+        try {
+            $updated = employeesFetchRow($db, $employeeId, $companyId);
+        } catch (Throwable $e) {
+            error_log('employees.php fetch update: ' . $e->getMessage());
+        }
         Json::ok('Data karyawan berhasil diperbarui', array(
             'data' => $updated,
             'id' => $employeeId,
@@ -419,10 +449,18 @@ if ($method === 'POST') {
             }
             if ($userIds) {
                 $userPlaceholders = implode(',', array_fill(0, count($userIds), '?'));
-                $pdo->prepare(
-                    'UPDATE users SET is_active = 0, deleted_at = NOW(), deleted_reason = ?, deleted_by = ?, api_token = NULL
-                     WHERE id IN (' . $userPlaceholders . ')'
-                )->execute(array_merge(array($reason, (int)$user['id']), $userIds));
+                try {
+                    $pdo->prepare(
+                        'UPDATE users SET is_active = 0, deleted_at = NOW(), deleted_reason = ?, deleted_by = ?, api_token = NULL
+                         WHERE id IN (' . $userPlaceholders . ')'
+                    )->execute(array_merge(array($reason, (int)$user['id']), $userIds));
+                } catch (PDOException $e) {
+                    // Kolom penanda hapus belum ada: minimal nonaktifkan akun.
+                    error_log('employees.php tandai hapus user: ' . $e->getMessage());
+                    $pdo->prepare(
+                        'UPDATE users SET is_active = 0 WHERE id IN (' . $userPlaceholders . ')'
+                    )->execute($userIds);
+                }
                 try {
                     $pdo->prepare(
                         'UPDATE user_tokens SET revoked_at = NOW() WHERE revoked_at IS NULL AND user_id IN (' . $userPlaceholders . ')'
@@ -431,8 +469,13 @@ if ($method === 'POST') {
                 }
             }
 
-            $pdo->prepare('DELETE FROM leave_leaders WHERE employee_id IN (' . $idPlaceholders . ')')
-                ->execute($targetIds);
+            try {
+                $pdo->prepare('DELETE FROM leave_leaders WHERE employee_id IN (' . $idPlaceholders . ')')
+                    ->execute($targetIds);
+            } catch (PDOException $e) {
+                // Tabel/kolom leader bisa belum ada pada skema lama.
+                error_log('employees.php hapus leave_leaders: ' . $e->getMessage());
+            }
             foreach (array('employee_leaves', 'leave_balances') as $table) {
                 try {
                     $tableCheck = $pdo->prepare('SHOW TABLES LIKE ?');
