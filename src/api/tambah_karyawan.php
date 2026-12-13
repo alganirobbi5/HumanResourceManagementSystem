@@ -71,7 +71,11 @@ try {
 } catch (InvalidArgumentException $e) {
     Json::error($e->getMessage(), 422);
 } catch (RuntimeException $e) {
-    Json::error($e->getMessage(), (int)$e->getCode() === 409 ? 409 : 500);
-} catch (Exception $e) {
+    $pesan = (int)$e->getCode() === 409
+        ? $e->getMessage()
+        : 'Gagal menambahkan karyawan';
+    Json::error($pesan, (int)$e->getCode() === 409 ? 409 : 500);
+} catch (Throwable $e) {
+    error_log('tambah_karyawan.php: ' . $e->getMessage());
     Json::error('Gagal menambahkan karyawan', 500);
 }
