@@ -335,8 +335,13 @@ class EmployeeAccountService
             $employeeId = (int)$this->pdo->lastInsertId();
 
             $this->insertUser($employeeId, $username, $password, (int)$status, $companyId);
-            $quota = new LeaveQuotaService($this->pdo);
-            $quota->ensureForEmployee($employeeId, 12);
+            try {
+                $quota = new LeaveQuotaService($this->pdo);
+                $quota->ensureForEmployee($employeeId, 12);
+            } catch (Throwable $e) {
+                // Kuota cuti bisa disiapkan nanti; jangan batalkan karyawan baru.
+                error_log('EmployeeAccountService kuota: ' . $e->getMessage());
+            }
             $this->pdo->commit();
             return $employeeId;
         } catch (PDOException $e) {
@@ -347,7 +352,7 @@ class EmployeeAccountService
                 throw new RuntimeException('Username sudah digunakan', 409);
             }
             throw $e;
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
