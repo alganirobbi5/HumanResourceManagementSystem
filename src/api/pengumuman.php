@@ -133,6 +133,54 @@ try {
         }
         $body = Json::readRequest();
         $aksi = isset($body['action']) ? trim((string)$body['action']) : '';
+
+        if ($aksi === 'edit_comment' || $aksi === 'delete_comment') {
+            $commentId = isset($body['comment_id'])
+                ? (int)$body['comment_id']
+                : (isset($body['id_komentar']) ? (int)$body['id_komentar'] : 0);
+            if ($commentId <= 0) {
+                Json::error('comment_id wajib diisi', 422);
+            }
+            $stmt = $pdo->prepare(
+                'SELECT id, notice_id, user_id, comment, created_at
+                 FROM notice_comments WHERE id = ? LIMIT 1'
+            );
+            $stmt->execute(array($commentId));
+            $komentarRow = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$komentarRow) {
+                Json::error('Komentar tidak ditemukan', 404);
+            }
+            if ((int)$komentarRow['user_id'] !== $userId) {
+                Json::error('Hanya pemilik komentar yang dapat mengubah', 403);
+            }
+            if ($aksi === 'delete_comment') {
+                $pdo->prepare('DELETE FROM notice_comments WHERE id = ?')
+                    ->execute(array($commentId));
+                $countStmt = $pdo->prepare(
+                    'SELECT COUNT(*) FROM notice_comments WHERE notice_id = ?'
+                );
+                $countStmt->execute(array((int)$komentarRow['notice_id']));
+                Json::ok('Komentar dihapus', array(
+                    'comments_count' => (int)$countStmt->fetchColumn(),
+                ));
+            }
+            $teks = isset($body['comment']) ? trim((string)$body['comment']) : '';
+            if ($teks === '' || mb_strlen($teks) > 1000) {
+                Json::error('Komentar wajib diisi (maksimal 1000 karakter)', 422);
+            }
+            $pdo->prepare('UPDATE notice_comments SET comment = ? WHERE id = ?')
+                ->execute(array($teks, $commentId));
+            Json::ok('Komentar diperbarui', array(
+                'data' => array(
+                    'id' => $commentId,
+                    'user_id' => $userId,
+                    'nama' => $namaPengguna,
+                    'comment' => $teks,
+                    'created_at' => (string)$komentarRow['created_at'],
+                ),
+            ));
+        }
+
         $noticeId = isset($body['id'])
             ? (int)$body['id']
             : (isset($body['notice_id']) ? (int)$body['notice_id'] : 0);
