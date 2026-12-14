@@ -557,11 +557,44 @@ class Auth
         return null;
     }
 
+    /** Token dicabut karena akun login di perangkat lain. */
+    private static function sessionReplaced()
+    {
+        $token = self::tokenFromRequest();
+        if ($token === null) {
+            return false;
+        }
+        try {
+            $db = new DBConnection();
+            $row = $db->selectOne(
+                'SELECT user_id, revoked_at FROM user_tokens WHERE token = ? LIMIT 1',
+                array($token)
+            );
+            if (!$row || $row['revoked_at'] === null) {
+                return false;
+            }
+            $aktif = $db->selectOne(
+                'SELECT 1 FROM user_tokens WHERE user_id = ? AND revoked_at IS NULL LIMIT 1',
+                array((int)$row['user_id'])
+            );
+            return $aktif !== false && $aktif !== null;
+        } catch (Exception $e) {
+            return false;
+        }
+    }
+
     /** Untuk endpoint JSON: hentikan dengan 401 bila belum login. */
     public static function requireApi()
     {
         $u = self::identify();
         if (!$u) {
+            if (self::sessionReplaced()) {
+                Json::error(
+                    'Akun anda telah di loginkan di perangkat lain',
+                    401,
+                    array('status' => false, 'code' => 'SESSION_REPLACED')
+                );
+            }
             $deletedMessage = self::deletedAccountMessage();
             if ($deletedMessage !== null) {
                 Json::error($deletedMessage, 401, array('status' => false, 'code' => 'ACCOUNT_DELETED'));

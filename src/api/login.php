@@ -328,6 +328,9 @@ if (!empty($data->username) && !empty($data->password)) {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
                 $pdo->prepare('INSERT INTO user_tokens (user_id, token, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 90 DAY), NULL)')
                     ->execute(array((int)$user['id'], $token, 'mobile'));
+                // Satu sesi aktif: perangkat lain otomatis dikeluarkan.
+                $pdo->prepare('UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND token <> ? AND revoked_at IS NULL')
+                    ->execute(array((int)$user['id'], $token));
             } catch (Exception $e) {
             }
             $stmt2 = $pdo->prepare('UPDATE users SET api_token = ? WHERE id = ?');
@@ -421,6 +424,8 @@ if (!empty($data->username) && !empty($data->password)) {
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
                     $pdo->prepare('INSERT INTO user_tokens (user_id, token, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 90 DAY), NULL)')
                         ->execute(array((int)$userId, $token, 'web-admin'));
+                    $pdo->prepare('UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND token <> ? AND revoked_at IS NULL')
+                        ->execute(array((int)$userId, $token));
                 } catch (Exception $e) {
                 }
                 $stmtToken = $pdo->prepare('UPDATE users SET api_token = ? WHERE id = ?');
