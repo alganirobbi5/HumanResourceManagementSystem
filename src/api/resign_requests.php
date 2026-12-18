@@ -24,6 +24,21 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/EmployeeAccountService.php';
 
+// Selalu balas JSON yang jelas dan catat detailnya ke error log server,
+// supaya kegagalan tidak menjadi "HTTP 500 dengan body kosong".
+set_exception_handler(function ($e) {
+    error_log('resign_requests.php: ' . get_class($e) . ': ' . $e->getMessage());
+    Json::error('Gagal memproses pengajuan resign', 500);
+});
+register_shutdown_function(function () {
+    $err = error_get_last();
+    $fatal = array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR);
+    if ($err && in_array($err['type'], $fatal, true) && !headers_sent()) {
+        error_log('resign_requests.php fatal: ' . $err['message']);
+        Json::error('Gagal memproses pengajuan resign', 500);
+    }
+});
+
 $user = Auth::requireApi();
 $method = $_SERVER['REQUEST_METHOD'];
 $db = new DBConnection();
@@ -57,14 +72,26 @@ try {
     // Tabel mungkin sudah disiapkan lewat migrasi atau akun DB tidak punya
     // izin CREATE. Dicek di bawah supaya pesannya jelas.
 }
+$tabelResignAda = false;
 try {
-    if (!$db->selectOne('SHOW TABLES LIKE "resign_requests"')) {
-        Json::error(
-            'Tabel resign_requests belum tersedia. Jalankan migrasi database terlebih dahulu.',
-            500
-        );
-    }
+    $tabelResignAda = (bool)$db->selectOne('SHOW TABLES LIKE "resign_requests"');
 } catch (PDOException $e) {
+}
+
+// Pemeriksaan ringan: memastikan file terbaru benar-benar terpasang di server
+// dan tabelnya tersedia. Hanya bisa diakses user yang sudah login.
+if ($method === 'GET' && isset($_GET['health']) && (string)$_GET['health'] === '1') {
+    Json::ok('OK', array(
+        'file_version' => '2026-12-18.2',
+        'table_exists' => $tabelResignAda,
+    ));
+}
+
+if (!$tabelResignAda) {
+    Json::error(
+        'Tabel resign_requests belum tersedia. Jalankan migrasi database terlebih dahulu.',
+        500
+    );
 }
 
 function resignMapRow(array $row)
