@@ -34,8 +34,9 @@ $userId = (int)$user['id'];
 $ownEmployeeId = isset($user['employee_id']) && $user['employee_id'] !== null
     ? (int)$user['employee_id'] : 0;
 
-$pdo->exec(
-    'CREATE TABLE IF NOT EXISTS resign_requests (
+try {
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS resign_requests (
         id INT AUTO_INCREMENT PRIMARY KEY,
         employee_id INT NOT NULL,
         user_id INT NULL,
@@ -51,7 +52,20 @@ $pdo->exec(
         KEY idx_resign_status (status),
         KEY idx_resign_employee (employee_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
-);
+    );
+} catch (PDOException $e) {
+    // Tabel mungkin sudah disiapkan lewat migrasi atau akun DB tidak punya
+    // izin CREATE. Dicek di bawah supaya pesannya jelas.
+}
+try {
+    if (!$db->selectOne('SHOW TABLES LIKE "resign_requests"')) {
+        Json::error(
+            'Tabel resign_requests belum tersedia. Jalankan migrasi database terlebih dahulu.',
+            500
+        );
+    }
+} catch (PDOException $e) {
+}
 
 function resignMapRow(array $row)
 {
@@ -75,7 +89,7 @@ $selectSql = 'SELECT rr.*, e.first_name, e.last_name, e.nik, u.username,
                      d.name AS department_name
               FROM resign_requests rr
               LEFT JOIN employees e ON e.id = rr.employee_id
-              LEFT JOIN users u ON u.id = COALESCE(rr.user_id, e.user_id)
+              LEFT JOIN users u ON u.id = rr.user_id
               LEFT JOIN departments d ON d.id = e.department_id';
 
 if ($method === 'GET') {
