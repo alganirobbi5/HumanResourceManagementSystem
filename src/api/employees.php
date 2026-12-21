@@ -104,6 +104,8 @@ function employeesMapRow($row)
         'employee_id' => (int)$row['employee_id'],
         'id' => (int)$row['employee_id'],
         'username' => (string)$row['username'],
+        'avatar' => (string)(isset($row['avatar']) ? $row['avatar'] : ''),
+        'avatar_url' => (string)(isset($row['avatar']) ? $row['avatar'] : ''),
         'full_name' => (string)$row['full_name'],
         'name' => (string)$row['full_name'],
         'nik' => (string)(!empty($row['nik_number']) ? $row['nik_number'] : $row['username']),
@@ -139,7 +141,7 @@ function employeesMapRow($row)
 function employeesFetchRow($db, $employeeId, $companyId)
 {
     $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
-                   COALESCE(NULLIF(u.username, ""), e.user_name) AS username,
+                   COALESCE(NULLIF(u.username, ""), e.user_name) AS username, u.avatar,
                    TRIM(CONCAT(e.first_name, " ", e.last_name)) AS full_name,
                e.email AS email, e.mobile_no AS phone,
                c.company_name, c.company_code,
@@ -617,7 +619,7 @@ if ($method === 'POST') {
 
 $isHr = Auth::isHr();
 $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
-               COALESCE(NULLIF(u.username, ""), e.user_name) AS username,
+               COALESCE(NULLIF(u.username, ""), e.user_name) AS username, u.avatar,
                TRIM(CONCAT(e.first_name, " ", e.last_name)) AS full_name,
                e.email AS email,
                e.mobile_no AS phone,
