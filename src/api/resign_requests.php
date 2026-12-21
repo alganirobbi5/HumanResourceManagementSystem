@@ -242,7 +242,15 @@ $selectSql = 'SELECT rr.*, e.first_name, e.last_name, e.nik, u.username,
 if ($method === 'GET') {
     $params = array();
     $sql = $selectSql;
-    if ($isHr) {
+    $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : '';
+    if ($scope === 'me') {
+        // Halaman self-service (termasuk HR) hanya menampilkan pengajuan sendiri.
+        if ($ownEmployeeId <= 0) {
+            Json::error('Akun ini tidak terhubung ke data karyawan', 422);
+        }
+        $sql .= ' WHERE rr.employee_id = ?';
+        $params[] = $ownEmployeeId;
+    } elseif ($isHr) {
         $sql .= ' WHERE 1 = 1';
         if ($companyId !== null) {
             $sql .= ' AND (rr.company_id = ? OR rr.company_id IS NULL)';
