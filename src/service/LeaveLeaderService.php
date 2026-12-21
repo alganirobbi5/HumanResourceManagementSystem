@@ -28,6 +28,7 @@ class LeaveLeaderService
                     employee_id INT(11) NULL DEFAULT NULL,
                     keterangan VARCHAR(100) NULL DEFAULT NULL,
                     jabatan VARCHAR(150) NULL DEFAULT NULL,
+                    jabatan_id INT(11) NULL DEFAULT NULL,
                     company_id INT(11) NULL DEFAULT NULL,
                     added_by INT(11) NOT NULL,
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -45,9 +46,13 @@ class LeaveLeaderService
                     if ($infoColStmt->fetchColumn() === false) {
                         $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT NULL AFTER keterangan');
                     }
+                    $infoColStmt->execute(array($schema, 'leave_leaders', 'jabatan_id'));
+                    if ($infoColStmt->fetchColumn() === false) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                    }
                     $infoColStmt->execute(array($schema, 'leave_leaders', 'company_id'));
                     if ($infoColStmt->fetchColumn() === false) {
-                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan_id');
                     }
                 }
                 if ($this->pdo->query("SHOW TABLES LIKE 'employees'")->fetchColumn()) {
@@ -80,8 +85,11 @@ class LeaveLeaderService
                     if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'jabatan'")->fetch()) {
                         $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan VARCHAR(150) NULL DEFAULT NULL AFTER keterangan');
                     }
+                    if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'jabatan_id'")->fetch()) {
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN jabatan_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                    }
                     if (!$this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'company_id'")->fetch()) {
-                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan');
+                        $this->pdo->exec('ALTER TABLE leave_leaders ADD COLUMN company_id INT(11) NULL DEFAULT NULL AFTER jabatan_id');
                     }
                 }
                 if ($this->pdo->query("SHOW TABLES LIKE 'employees'")->fetchColumn()) {
@@ -249,10 +257,39 @@ class LeaveLeaderService
         $this->pdo->prepare('UPDATE employees SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($params);
     }
 
-    public function addLeader($targetUserId, $hrUserId, $keterangan = null, $jabatan = null, $companyId = null)
+    private function resolveDesignation($jabatanId, $companyId = null)
+    {
+        $jabatanId = (int)$jabatanId;
+        if ($jabatanId <= 0) {
+            return null;
+        }
+        $table = $this->pdo->query("SHOW TABLES LIKE 'employee_designations'")->fetchColumn()
+            ? 'employee_designations'
+            : ($this->pdo->query("SHOW TABLES LIKE 'designations'")->fetchColumn() ? 'designations' : '');
+        if ($table === '') {
+            return null;
+        }
+        $column = $table === 'employee_designations' ? 'title' : 'name';
+        $sql = 'SELECT id, ' . $column . ' AS title FROM ' . $table . ' WHERE id = ? AND status = 1';
+        $params = array($jabatanId);
+        if ($companyId !== null && $this->hasColumn($table, 'company_id')) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return null;
+        }
+        return array('id' => (int)$row['id'], 'title' => trim((string)$row['title']));
+    }
+
+    public function addLeader($targetUserId, $hrUserId, $keterangan = null, $jabatan = null, $companyId = null, $jabatanId = null)
     {
         $targetUserId = (int)$targetUserId;
         $jabatan = trim((string)$jabatan);
+        $jabatanId = ($jabatanId !== null && (int)$jabatanId > 0) ? (int)$jabatanId : null;
         $userSql = 'SELECT id, employee_id FROM users WHERE id = ? AND is_active = 1';
         $userParams = array($targetUserId);
         if ($companyId !== null) {
@@ -266,6 +303,13 @@ class LeaveLeaderService
             throw new InvalidArgumentException('User tidak ditemukan atau tidak aktif', 422);
         }
         $employeeId = isset($user['employee_id']) ? (int)$user['employee_id'] : 0;
+        if ($jabatanId !== null) {
+            $resolved = $this->resolveDesignation($jabatanId, $companyId);
+            if (!$resolved) {
+                throw new InvalidArgumentException('Jabatan tidak ditemukan pada master data', 422);
+            }
+            $jabatan = (string)$resolved['title'];
+        }
         if ($jabatan === '' && $employeeId > 0) {
             $empStmt = $this->pdo->prepare('SELECT ' . $this->employeeJabatanExpr('e', null, null, 'u') . ' AS jabatan
                 FROM employees e LEFT JOIN users u ON u.employee_id = e.id WHERE e.id = ? LIMIT 1');
@@ -280,13 +324,19 @@ class LeaveLeaderService
         if ($stmt->fetch()) {
             throw new RuntimeException('User sudah terdaftar sebagai Leader', 409);
         }
-        $columns = 'user_id, employee_id, keterangan, jabatan, added_by';
-        $values = array($targetUserId, $user['employee_id'], $keterangan, $jabatan, (int)$hrUserId);
-        if ($this->pdo->query("SHOW COLUMNS FROM leave_leaders LIKE 'company_id'")->fetch()) {
-            $columns .= ', company_id';
+        $columns = array('user_id', 'employee_id', 'keterangan', 'jabatan');
+        $values = array($targetUserId, $user['employee_id'], $keterangan, $jabatan);
+        if ($jabatanId !== null && $this->hasColumn('leave_leaders', 'jabatan_id')) {
+            $columns[] = 'jabatan_id';
+            $values[] = $jabatanId;
+        }
+        $columns[] = 'added_by';
+        $values[] = (int)$hrUserId;
+        if ($this->hasColumn('leave_leaders', 'company_id')) {
+            $columns[] = 'company_id';
             $values[] = $companyId;
         }
-        $this->pdo->prepare('INSERT INTO leave_leaders (' . $columns . ') VALUES (' .
+        $this->pdo->prepare('INSERT INTO leave_leaders (' . implode(', ', $columns) . ') VALUES (' .
             implode(', ', array_fill(0, count($values), '?')) . ')')->execute($values);
 
         $this->syncEmployeeJabatan($employeeId, $jabatan);
@@ -297,10 +347,12 @@ class LeaveLeaderService
     private function leaderRow($userId, $companyId = null)
     {
         $jabatanExpr = $this->employeeJabatanExpr('e', null, 'll', 'u');
+        $jabatanIdSelect = $this->hasColumn('leave_leaders', 'jabatan_id') ? 'll.jabatan_id,' : 'NULL AS jabatan_id,';
         $sql = 'SELECT ll.id, ll.user_id, ll.employee_id, u.username,
                        CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
                        ll.keterangan,
                        ' . $jabatanExpr . ' AS jabatan,
+                       ' . $jabatanIdSelect . '
                        ll.added_by, ll.created_at
                 FROM leave_leaders ll
                 LEFT JOIN users u ON u.id = ll.user_id
