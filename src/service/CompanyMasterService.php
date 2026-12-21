@@ -340,18 +340,19 @@ class CompanyMasterService
         $companyId = $this->companyValue($companyId);
         $table = $this->designationTable();
         $column = $table === 'designations' ? 'name' : 'title';
+        $bodSelect = $this->hasColumn($table, 'is_bod') ? ', is_bod' : '';
         if ($companyId !== null) {
             if (!$this->hasActiveMasters($table, $companyId)) {
                 $this->seedMasters($companyId, $table, $column);
             }
             $stmt = $this->pdo->prepare(
-                'SELECT id, ' . $column . ' AS title, ' . $column . ' AS name FROM ' . $table . '
+                'SELECT id, ' . $column . ' AS title, ' . $column . ' AS name' . $bodSelect . ' FROM ' . $table . '
                  WHERE status = 1 AND company_id = ? ORDER BY ' . $column . ', id'
             );
             $stmt->execute(array((int)$companyId));
         } else {
             $stmt = $this->pdo->query(
-                'SELECT id, ' . $column . ' AS title, ' . $column . ' AS name FROM ' . $table . '
+                'SELECT id, ' . $column . ' AS title, ' . $column . ' AS name' . $bodSelect . ' FROM ' . $table . '
                  WHERE status = 1 ORDER BY ' . $column . ', id'
             );
         }

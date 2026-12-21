@@ -20,6 +20,22 @@ $method = $_SERVER['REQUEST_METHOD'];
 $companyId = Auth::companyId();
 $master = new CompanyMasterService(DBConnection::pdo());
 
+// Penanda jabatan yang termasuk Board of Directors (BOD). Hanya HR yang
+// boleh mengubahnya lewat endpoint POST.
+try {
+    $tabelJabatan = $master->designationTable();
+    $cekBod = DBConnection::pdo()->prepare(
+        'SHOW COLUMNS FROM ' . $tabelJabatan . ' LIKE ?'
+    );
+    $cekBod->execute(array('is_bod'));
+    if ($cekBod->fetch() === false) {
+        DBConnection::pdo()->exec(
+            'ALTER TABLE ' . $tabelJabatan . ' ADD COLUMN is_bod TINYINT(1) NOT NULL DEFAULT 0'
+        );
+    }
+} catch (Exception $e) {
+}
+
 function designationsMapRow(array $row)
 {
     return array(
@@ -27,7 +43,8 @@ function designationsMapRow(array $row)
         'company_id' => isset($row['company_id']) && $row['company_id'] !== null ? (int)$row['company_id'] : null,
         'title' => (string)$row['title'],
         'name' => (string)$row['title'],
-        'designation_title' => (string)$row['title']
+        'designation_title' => (string)$row['title'],
+        'is_bod' => isset($row['is_bod']) ? (int)$row['is_bod'] : 0,
     );
 }
 
@@ -36,7 +53,7 @@ if ($method === 'GET') {
     if ($id > 0) {
         $table = $master->designationTable();
         $column = $table === 'employee_designations' ? 'title' : 'name';
-        $sql = 'SELECT id, company_id, ' . $column . ' AS title FROM ' . $table . ' WHERE id = ? AND status = 1';
+        $sql = 'SELECT id, company_id, is_bod, ' . $column . ' AS title FROM ' . $table . ' WHERE id = ? AND status = 1';
         $params = array($id);
         if ($companyId !== null) {
             $sql .= ' AND company_id = ?';
@@ -67,6 +84,7 @@ if ($method === 'POST') {
     $creator = isset($user['username']) ? $user['username'] : null;
     $table = $master->designationTable();
     $column = $table === 'employee_designations' ? 'title' : 'name';
+    $isBod = array_key_exists('is_bod', $data) ? ((int)$data['is_bod'] ? 1 : 0) : null;
 
     try {
         if ($action === 'update' || $action === 'edit' || $action === 'put' || $action === 'patch') {
@@ -74,8 +92,14 @@ if ($method === 'POST') {
                 Json::error('id jabatan wajib diisi', 422);
             }
             $master->updateMaster($table, $column, $id, $companyId, $title, 'modified_by', $creator);
+            if ($isBod !== null) {
+                DBConnection::pdo()
+                    ->prepare('UPDATE ' . $table . ' SET is_bod = ? WHERE id = ?')
+                    ->execute(array($isBod, $id));
+            }
             Json::ok('Jabatan berhasil diperbarui', array('data' => array(
-                'id' => $id, 'company_id' => $companyId, 'title' => trim((string)$title)
+                'id' => $id, 'company_id' => $companyId, 'title' => trim((string)$title),
+                'is_bod' => $isBod
             )));
         }
         if ($action === 'delete' || $action === 'hapus') {
@@ -87,10 +111,15 @@ if ($method === 'POST') {
         }
 
         $newId = $master->addDesignation($companyId, $title, $creator);
+        if ($isBod !== null) {
+            DBConnection::pdo()
+                ->prepare('UPDATE ' . $table . ' SET is_bod = ? WHERE id = ?')
+                ->execute(array($isBod, $newId));
+        }
         Json::out(array(
             'success' => true,
             'message' => 'Jabatan berhasil ditambahkan',
-            'data' => array('id' => $newId, 'company_id' => $companyId, 'title' => trim((string)$title))
+            'data' => array('id' => $newId, 'company_id' => $companyId, 'title' => trim((string)$title), 'is_bod' => $isBod)
         ), 201);
     } catch (InvalidArgumentException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 404 ? 404 : 422);
