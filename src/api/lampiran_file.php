@@ -51,7 +51,11 @@ $safeName = preg_replace('/[\x00-\x1F\x7F]/u', '_', $safeName);
 if ($safeName === '' || $safeName === '.' || $safeName === '..') {
     $safeName = 'lampiran';
 }
-$disposition = (strpos($mime, 'image/') === 0 || strpos($mime, 'video/') === 0) ? 'inline' : 'attachment';
+$inline = strpos($mime, 'image/') === 0
+    || strpos($mime, 'video/') === 0
+    || $mime === 'application/pdf'
+    || strpos($mime, 'text/') === 0;
+$disposition = $inline ? 'inline' : 'attachment';
 if ($safeName !== '') {
     header('Content-Disposition: ' . $disposition . '; filename="' . str_replace(array('"', "\r", "\n"), '', $safeName) . '"; filename*=UTF-8\'\'' . rawurlencode($safeName));
 }
