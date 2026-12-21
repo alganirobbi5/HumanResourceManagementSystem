@@ -3,8 +3,10 @@
 /**
  * Pengajuan resign karyawan.
  *
- * - Karyawan mengirim pengajuan (alasan + tanggal resign).
- * - HR melihat log pengajuan, lalu menyetujui atau menolak.
+ * - Karyawan mengirim pengajuan (alasan + periode resign + lampiran surat).
+ * - Leader/SLT menyetujui atau menolak lebih dulu.
+ * - Setelah disetujui leader, pengajuan masuk ke HR untuk diproses final.
+ * - HR juga bisa membuat data resign langsung untuk karyawan lama.
  * - Saat disetujui: akun dinonaktifkan, data karyawan tetap tersimpan, dan
  *   status kepegawaian ditandai "resign". HR bisa mengaktifkan kembali.
  */
@@ -23,6 +25,7 @@ require_once __DIR__ . '/../common/Auth.php';
 require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/EmployeeAccountService.php';
+require_once __DIR__ . '/../helper/UploadStorage.php';
 
 // Selalu balas JSON yang jelas dan catat detailnya ke error log server,
 // supaya kegagalan tidak menjadi "HTTP 500 dengan body kosong".
@@ -45,6 +48,7 @@ $db = new DBConnection();
 $pdo = $db->getPdo();
 $companyId = Auth::companyId();
 $isHr = Auth::isHr() || Auth::isSuperAdmin();
+$isApprover = Auth::isSlt();
 $userId = (int)$user['id'];
 $ownEmployeeId = isset($user['employee_id']) && $user['employee_id'] !== null
     ? (int)$user['employee_id'] : 0;
@@ -57,8 +61,14 @@ try {
         user_id INT NULL,
         company_id INT NULL,
         reason TEXT NULL,
+        resign_start_date DATE NULL,
         resign_date DATE NULL,
+        attachment VARCHAR(255) NULL,
+        attachment_name VARCHAR(255) NULL,
         status VARCHAR(20) NOT NULL DEFAULT "pending",
+        leader_id INT NULL,
+        leader_reviewed_at DATETIME NULL,
+        leader_note TEXT NULL,
         reviewed_by INT NULL,
         reviewed_at DATETIME NULL,
         review_note TEXT NULL,
@@ -82,7 +92,7 @@ try {
 // dan tabelnya tersedia. Hanya bisa diakses user yang sudah login.
 if ($method === 'GET' && isset($_GET['health']) && (string)$_GET['health'] === '1') {
     Json::ok('OK', array(
-        'file_version' => '2026-12-18.2',
+        'file_version' => '2026-12-21.1',
         'table_exists' => $tabelResignAda,
     ));
 }
@@ -92,6 +102,25 @@ if (!$tabelResignAda) {
         'Tabel resign_requests belum tersedia. Jalankan migrasi database terlebih dahulu.',
         500
     );
+}
+
+// Kolom periode notice dan lampiran surat resign ditambahkan otomatis agar
+// instalasi lama tetap berjalan tanpa migrasi manual.
+foreach (array(
+    'resign_start_date' => 'DATE NULL',
+    'attachment' => 'VARCHAR(255) NULL',
+    'attachment_name' => 'VARCHAR(255) NULL',
+    'leader_id' => 'INT NULL',
+    'leader_reviewed_at' => 'DATETIME NULL',
+    'leader_note' => 'TEXT NULL',
+) as $kolom => $definisi) {
+    try {
+        $cek = $pdo->query('SHOW COLUMNS FROM resign_requests LIKE ' . $pdo->quote($kolom));
+        if ($cek && $cek->fetch() === false) {
+            $pdo->exec('ALTER TABLE resign_requests ADD COLUMN ' . $kolom . ' ' . $definisi);
+        }
+    } catch (PDOException $e) {
+    }
 }
 
 function resignMapRow(array $row)
@@ -112,6 +141,97 @@ function resignMapRow(array $row)
     ));
 }
 
+/**
+ * Efek samping saat resign final: akun dinonaktifkan, status karyawan menjadi
+ * resign, jabatan leader dicabut, dan aktivitas dicatat di audit log.
+ */
+function resignFinalize($db, $employeeId, $actorUserId, $requestId)
+{
+    $targetUser = $db->selectOne(
+        'SELECT id FROM users WHERE employee_id = ? LIMIT 1',
+        array($employeeId)
+    );
+    $targetUserId = $targetUser ? (int)$targetUser['id'] : 0;
+    if ($targetUserId > 0) {
+        try {
+            $db->run(
+                'UPDATE users SET is_active = 0, api_token = NULL WHERE id = ?',
+                array($targetUserId)
+            );
+        } catch (PDOException $e) {
+            $db->run('UPDATE users SET is_active = 0 WHERE id = ?', array($targetUserId));
+        }
+        try {
+            $db->run(
+                'UPDATE user_tokens SET revoked_at = NOW() WHERE revoked_at IS NULL AND user_id = ?',
+                array($targetUserId)
+            );
+        } catch (PDOException $e) {
+        }
+    }
+    try {
+        $db->run(
+            'UPDATE employees SET status = 0, employment_status = "resign" WHERE id = ?',
+            array($employeeId)
+        );
+    } catch (PDOException $e) {
+        $db->run('UPDATE employees SET status = 0 WHERE id = ?', array($employeeId));
+    }
+    try {
+        $db->run('DELETE FROM leave_leaders WHERE employee_id = ?', array($employeeId));
+    } catch (PDOException $e) {
+    }
+    try {
+        $db->run(
+            'INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, before_data, after_data, created_at)
+             VALUES (?, "employee_resign", "employee", ?, NULL, ?, NOW())',
+            array($actorUserId, $employeeId, json_encode(array('resign_request_id' => $requestId), JSON_UNESCAPED_UNICODE))
+        );
+    } catch (PDOException $e) {
+    }
+}
+
+/**
+ * Simpan lampiran surat resign dari request multipart. Hanya foto
+ * (JPG/PNG/WEBP) dan PDF yang diterima.
+ */
+function resignUploadLampiran($file)
+{
+    if (!is_array($file) || !isset($file['error']) || (int)$file['error'] === UPLOAD_ERR_NO_FILE) {
+        return array(null, null);
+    }
+    $tmp = isset($file['tmp_name']) ? (string)$file['tmp_name'] : '';
+    $original = isset($file['name']) ? basename((string)$file['name']) : '';
+    if ($tmp === '' || $original === '') {
+        Json::error('Lampiran surat resign tidak valid', 422);
+    }
+    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    $mime = function_exists('mime_content_type')
+        ? strtolower((string)@mime_content_type($tmp))
+        : strtolower((string)(isset($file['type']) ? $file['type'] : ''));
+    $allowedExt = array('jpg', 'jpeg', 'png', 'webp', 'pdf');
+    $allowedMime = array('image/jpeg', 'image/png', 'image/webp', 'application/pdf');
+    if (!in_array($ext, $allowedExt, true) || !in_array($mime, $allowedMime, true)) {
+        Json::error('Lampiran hanya boleh berupa foto (JPG/PNG/WEBP) atau PDF', 422);
+    }
+    try {
+        $stored = UploadStorage::storeUploadedFile($file, 'resign', 10 * 1024 * 1024);
+    } catch (Exception $e) {
+        Json::error('Gagal menyimpan lampiran surat resign', 422);
+    }
+    if (!$stored || empty($stored['path'])) {
+        Json::error('Gagal menyimpan lampiran surat resign', 422);
+    }
+    return array((string)$stored['path'], $original);
+}
+
+function resignDateValid($value)
+{
+    return $value !== ''
+        && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $m)
+        && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
 $selectSql = 'SELECT rr.*, e.first_name, e.last_name, e.nik, u.username,
                      d.name AS department_name
               FROM resign_requests rr
@@ -129,7 +249,19 @@ if ($method === 'GET') {
             $params[] = $companyId;
         }
         $status = isset($_GET['status']) ? strtolower(trim((string)$_GET['status'])) : '';
-        if (in_array($status, array('pending', 'approved', 'rejected', 'cancelled'), true)) {
+        if (in_array($status, array('pending_leader', 'pending', 'approved', 'rejected', 'cancelled'), true)) {
+            $sql .= ' AND rr.status = ?';
+            $params[] = $status;
+        }
+    } elseif ($isApprover) {
+        // Leader/SLT melihat pengajuan perusahaan untuk tahap persetujuannya.
+        $sql .= ' WHERE 1 = 1';
+        if ($companyId !== null) {
+            $sql .= ' AND (rr.company_id = ? OR rr.company_id IS NULL)';
+            $params[] = $companyId;
+        }
+        $status = isset($_GET['status']) ? strtolower(trim((string)$_GET['status'])) : '';
+        if (in_array($status, array('pending_leader', 'pending', 'approved', 'rejected', 'cancelled'), true)) {
             $sql .= ' AND rr.status = ?';
             $params[] = $status;
         }
@@ -158,13 +290,34 @@ if ($method !== 'POST') {
     Json::error('Method tidak diizinkan', 405);
 }
 
-$data = Json::readRequest();
+$contentType = isset($_SERVER['CONTENT_TYPE'])
+    ? strtolower((string)$_SERVER['CONTENT_TYPE']) : '';
+$isMultipart = strpos($contentType, 'multipart/form-data') !== false;
+$data = $isMultipart ? $_POST : Json::readRequest();
 $action = strtolower(trim((string)(isset($data['action']) ? $data['action'] : 'create')));
 
 if ($action === 'create') {
-    if ($ownEmployeeId <= 0) {
+    $targetEmployeeId = $ownEmployeeId;
+    $byHr = false;
+    if ($isHr && isset($data['employee_id']) && (int)$data['employee_id'] > 0) {
+        $targetEmployeeId = (int)$data['employee_id'];
+        $byHr = true;
+    }
+    if ($targetEmployeeId <= 0) {
         Json::error('Akun ini tidak terhubung ke data karyawan', 422);
     }
+    $targetEmployee = $db->selectOne(
+        'SELECT id, company_id FROM employees WHERE id = ? LIMIT 1',
+        array($targetEmployeeId)
+    );
+    if (!$targetEmployee) {
+        Json::error('Karyawan tidak ditemukan', 404);
+    }
+    if ($companyId !== null && !empty($targetEmployee['company_id'])
+        && (int)$targetEmployee['company_id'] !== (int)$companyId) {
+        Json::error('Karyawan bukan milik perusahaan Anda', 403);
+    }
+
     $reason = isset($data['reason']) ? trim((string)$data['reason']) : '';
     if (mb_strlen($reason) < 5) {
         Json::error('Alasan resign wajib diisi (minimal 5 karakter)', 422);
@@ -172,27 +325,110 @@ if ($action === 'create') {
     if (mb_strlen($reason) > 1000) {
         Json::error('Alasan resign maksimal 1000 karakter', 422);
     }
-    $resignDate = isset($data['resign_date']) ? trim((string)$data['resign_date']) : '';
-    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $resignDate, $m)
-        || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
-        Json::error('Tanggal resign wajib diisi dengan format YYYY-MM-DD', 422);
+
+    $resignStart = trim((string)(isset($data['resign_start_date'])
+        ? $data['resign_start_date']
+        : (isset($data['start_date']) ? $data['start_date'] : '')));
+    $resignDate = trim((string)(isset($data['resign_date'])
+        ? $data['resign_date']
+        : (isset($data['end_date']) ? $data['end_date'] : '')));
+    // Kompatibilitas klien lama yang hanya mengirim satu tanggal.
+    if ($resignStart === '' && $resignDate !== '') $resignStart = $resignDate;
+    if ($resignDate === '' && $resignStart !== '') $resignDate = $resignStart;
+    if (!resignDateValid($resignStart) || !resignDateValid($resignDate)) {
+        Json::error(
+            'Tanggal mulai dan tanggal akhir resign wajib diisi (YYYY-MM-DD)',
+            422
+        );
     }
-    $pending = $db->selectOne(
-        'SELECT id FROM resign_requests WHERE employee_id = ? AND status = "pending" LIMIT 1',
-        array($ownEmployeeId)
-    );
-    if ($pending) {
-        Json::error('Masih ada pengajuan resign yang menunggu persetujuan HR', 409);
+    if ($resignStart > $resignDate) {
+        Json::error('Tanggal mulai resign tidak boleh setelah tanggal akhir', 422);
     }
-    $db->run(
-        'INSERT INTO resign_requests
-            (employee_id, user_id, company_id, reason, resign_date, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, "pending", NOW(), NOW())',
-        array($ownEmployeeId, $userId, $companyId, $reason, $resignDate)
+
+    $attachment = null;
+    $attachmentName = null;
+    $fileInput = isset($_FILES['attachment'])
+        ? $_FILES['attachment']
+        : (isset($_FILES['lampiran']) ? $_FILES['lampiran'] : null);
+    if ($fileInput !== null) {
+        list($attachment, $attachmentName) = resignUploadLampiran($fileInput);
+    }
+
+    $status = 'pending';
+    $leaderId = null;
+    $leaderReviewedAt = null;
+    $leaderNote = null;
+    $reviewedBy = null;
+    $reviewedAt = null;
+    $reviewNote = null;
+
+    if ($byHr) {
+        // Data historis yang dimasukkan HR langsung final.
+        $status = 'approved';
+        $reviewedBy = $userId;
+        $reviewedAt = date('Y-m-d H:i:s');
+        $reviewNote = 'Data resign dimasukkan HR';
+    } else {
+        $adaLeader = false;
+        try {
+            $adaLeader = (bool)$db->selectOne('SELECT id FROM leave_leaders LIMIT 1');
+        } catch (PDOException $e) {
+        }
+        $status = $adaLeader ? 'pending_leader' : 'pending';
+        $pending = $db->selectOne(
+            'SELECT id FROM resign_requests
+             WHERE employee_id = ? AND status IN ("pending_leader", "pending") LIMIT 1',
+            array($targetEmployeeId)
+        );
+        if ($pending) {
+            Json::error('Masih ada pengajuan resign yang sedang diproses', 409);
+        }
+    }
+
+    $targetUser = $db->selectOne(
+        'SELECT id FROM users WHERE employee_id = ? LIMIT 1',
+        array($targetEmployeeId)
     );
-    Json::ok('Pengajuan resign berhasil dikirim', array(
-        'data' => array('id' => (int)$pdo->lastInsertId()),
-    ));
+    $recordUserId = $byHr && $targetUser ? (int)$targetUser['id'] : $userId;
+
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->beginTransaction();
+    try {
+        $db->run(
+            'INSERT INTO resign_requests
+                (employee_id, user_id, company_id, reason, resign_start_date, resign_date,
+                 attachment, attachment_name, status, leader_id, leader_reviewed_at,
+                 leader_note, reviewed_by, reviewed_at, review_note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())',
+            array(
+                $targetEmployeeId, $recordUserId, $companyId, $reason,
+                $resignStart, $resignDate, $attachment, $attachmentName,
+                $status, $leaderId, $leaderReviewedAt, $leaderNote,
+                $reviewedBy, $reviewedAt, $reviewNote,
+            )
+        );
+        $newId = (int)$pdo->lastInsertId();
+        if ($status === 'approved') {
+            resignFinalize($db, $targetEmployeeId, $userId, $newId);
+        }
+        $pdo->commit();
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        Json::error('Gagal menyimpan pengajuan resign', 500);
+    }
+
+    Json::ok(
+        $byHr
+            ? 'Data resign berhasil disimpan'
+            : 'Pengajuan resign berhasil dikirim',
+        array('data' => array(
+            'id' => $newId,
+            'status' => $status,
+            'attachment' => $attachment,
+        ))
+    );
 }
 
 if ($action === 'cancel') {
@@ -204,7 +440,7 @@ if ($action === 'cancel') {
     if ((int)$row['employee_id'] !== $ownEmployeeId) {
         Json::error('Anda hanya dapat membatalkan pengajuan sendiri', 403);
     }
-    if (strtolower((string)$row['status']) !== 'pending') {
+    if (!in_array(strtolower((string)$row['status']), array('pending_leader', 'pending'), true)) {
         Json::error('Pengajuan yang sudah diproses tidak dapat dibatalkan', 422);
     }
     $db->run(
@@ -212,6 +448,52 @@ if ($action === 'cancel') {
         array($id)
     );
     Json::ok('Pengajuan resign dibatalkan');
+}
+
+if ($action === 'leader_review') {
+    if (!$isApprover) {
+        Json::error('Hanya Leader/SLT yang dapat memproses pengajuan resign', 403);
+    }
+    $id = isset($data['id']) ? (int)$data['id'] : 0;
+    if ($id <= 0) {
+        Json::error('id pengajuan wajib diisi', 422);
+    }
+    $status = isset($data['status']) ? strtolower(trim((string)$data['status'])) : '';
+    if (in_array($status, array('setuju', 'disetujui', 'terima', 'approved'), true)) {
+        $status = 'pending';
+    } elseif (in_array($status, array('tolak', 'ditolak', 'rejected'), true)) {
+        $status = 'rejected';
+    }
+    if (!in_array($status, array('pending', 'rejected'), true)) {
+        Json::error('status harus disetujui atau ditolak', 422);
+    }
+    $note = isset($data['note']) ? trim((string)$data['note']) : '';
+    if ($status === 'rejected' && $note === '') {
+        Json::error('Alasan penolakan wajib diisi', 422);
+    }
+    $row = $db->selectOne($selectSql . ' WHERE rr.id = ? LIMIT 1', array($id));
+    if (!$row) {
+        Json::error('Pengajuan resign tidak ditemukan', 404);
+    }
+    if ($companyId !== null && $row['company_id'] !== null
+        && (int)$row['company_id'] !== (int)$companyId) {
+        Json::error('Pengajuan resign bukan milik perusahaan Anda', 403);
+    }
+    if (strtolower((string)$row['status']) !== 'pending_leader') {
+        Json::error('Pengajuan ini tidak sedang menunggu persetujuan Leader', 422);
+    }
+    $db->run(
+        'UPDATE resign_requests
+         SET status = ?, leader_id = ?, leader_reviewed_at = NOW(), leader_note = ?, updated_at = NOW()
+         WHERE id = ?',
+        array($status, $userId, $note, $id)
+    );
+    Json::ok(
+        $status === 'pending'
+            ? 'Pengajuan diteruskan ke HR'
+            : 'Pengajuan resign ditolak Leader',
+        array('data' => array('id' => $id, 'status' => $status))
+    );
 }
 
 if ($action === 'review' || $action === 'approve' || $action === 'reject') {
@@ -257,48 +539,7 @@ if ($action === 'review' || $action === 'approve' || $action === 'reject') {
         );
 
         if ($status === 'approved') {
-            $targetUser = $db->selectOne(
-                'SELECT id FROM users WHERE employee_id = ? LIMIT 1',
-                array($employeeId)
-            );
-            $targetUserId = $targetUser ? (int)$targetUser['id'] : (int)$row['user_id'];
-            if ($targetUserId > 0) {
-                try {
-                    $db->run(
-                        'UPDATE users SET is_active = 0, api_token = NULL WHERE id = ?',
-                        array($targetUserId)
-                    );
-                } catch (PDOException $e) {
-                    $db->run('UPDATE users SET is_active = 0 WHERE id = ?', array($targetUserId));
-                }
-                try {
-                    $db->run(
-                        'UPDATE user_tokens SET revoked_at = NOW() WHERE revoked_at IS NULL AND user_id = ?',
-                        array($targetUserId)
-                    );
-                } catch (PDOException $e) {
-                }
-            }
-            try {
-                $db->run(
-                    'UPDATE employees SET status = 0, employment_status = "resign" WHERE id = ?',
-                    array($employeeId)
-                );
-            } catch (PDOException $e) {
-                $db->run('UPDATE employees SET status = 0 WHERE id = ?', array($employeeId));
-            }
-            try {
-                $db->run('DELETE FROM leave_leaders WHERE employee_id = ?', array($employeeId));
-            } catch (PDOException $e) {
-            }
-            try {
-                $db->run(
-                    'INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, before_data, after_data, created_at)
-                     VALUES (?, "employee_resign", "employee", ?, NULL, ?, NOW())',
-                    array($userId, $employeeId, json_encode(array('resign_request_id' => $id), JSON_UNESCAPED_UNICODE))
-                );
-            } catch (PDOException $e) {
-            }
+            resignFinalize($db, $employeeId, $userId, $id);
         }
 
         $pdo->commit();
