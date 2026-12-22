@@ -28,6 +28,9 @@ $data = Json::readRequest();
 
 $title = isset($data['title']) ? trim((string)$data['title']) : '';
 $message = isset($data['message']) ? trim((string)$data['message']) : '';
+$allowComments = array_key_exists('allow_comments', $data)
+    ? ((int)$data['allow_comments'] ? 1 : 0)
+    : 1;
 
 if ($title === '' || $message === '') {
     Json::error('Judul dan pesan tidak boleh kosong', 400);
@@ -306,6 +309,21 @@ try {
     $columns = 'subject, description, notice_date, notice_time, status, insert_by, insert_date, update_by, update_date';
     $values = array($title, $message, $tanggal, $waktu, $insertBy, $insertBy);
     $placeholders = '?, ?, ?, ?, 1, ?, NOW(), ?, NOW()';
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'allow_comments'");
+        $hasAllowComments = $col && $col->fetch() !== false;
+        if (!$hasAllowComments) {
+            $pdo->exec('ALTER TABLE notices ADD COLUMN allow_comments TINYINT(1) NOT NULL DEFAULT 1');
+            $hasAllowComments = true;
+        }
+    } catch (PDOException $e) {
+        $hasAllowComments = false;
+    }
+    if ($hasAllowComments) {
+        $columns .= ', allow_comments';
+        $placeholders .= ', ?';
+        $values[] = $allowComments;
+    }
     if ($hasAttachment) {
         $columns .= ', attachment';
         $placeholders .= ', ?';

@@ -273,6 +273,19 @@ try {
 
     $sets = array('subject = ?', 'description = ?', 'update_by = ?', 'update_date = NOW()', 'target_type = ?', 'target_filter_summary = ?', 'target_division_id = ?');
     $updateParams = array($title, $message, $updateBy, $targetType, $targetFilterJson, $targetType === 'division' ? $targetDivisionId : null);
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'allow_comments'");
+        $hasAllowComments = $col && $col->fetch() !== false;
+        if (!$hasAllowComments) {
+            $pdo->exec('ALTER TABLE notices ADD COLUMN allow_comments TINYINT(1) NOT NULL DEFAULT 1');
+            $hasAllowComments = true;
+        }
+        if ($hasAllowComments && array_key_exists('allow_comments', $data)) {
+            $sets[] = 'allow_comments = ?';
+            $updateParams[] = ((int)$data['allow_comments'] ? 1 : 0);
+        }
+    } catch (PDOException $e) {
+    }
     if ($hasAttachment) {
         $attachments = array();
         $uploadFieldKeys = array('file', 'attachment', 'lampiran', 'dokumen', 'photo', 'image', 'attachments', 'files');

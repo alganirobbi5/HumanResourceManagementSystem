@@ -71,6 +71,14 @@ try {
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         KEY idx_notice_comments_notice (notice_id, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+    // HR dapat menonaktifkan komentar per pengumuman.
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM notices LIKE 'allow_comments'");
+        if ($col && $col->fetch() === false) {
+            $pdo->exec('ALTER TABLE notices ADD COLUMN allow_comments TINYINT(1) NOT NULL DEFAULT 1');
+        }
+    } catch (PDOException $e) {
+    }
 
     $bisaAksesNotice = function (int $noticeId) use (
         $pdo,
@@ -215,6 +223,17 @@ try {
         }
 
         if ($aksi === 'comment') {
+            try {
+                $allowStmt = $pdo->prepare(
+                    'SELECT allow_comments FROM notices WHERE id = ? LIMIT 1'
+                );
+                $allowStmt->execute(array($noticeId));
+                $allowVal = $allowStmt->fetchColumn();
+                if ($allowVal !== false && $allowVal !== null && (int)$allowVal === 0) {
+                    Json::error('Komentar dinonaktifkan untuk pengumuman ini', 403);
+                }
+            } catch (PDOException $e) {
+            }
             $komentar = isset($body['comment']) ? trim((string)$body['comment']) : '';
             if ($komentar === '' || mb_strlen($komentar) > 1000) {
                 Json::error('Komentar wajib diisi (maksimal 1000 karakter)', 422);
@@ -265,6 +284,7 @@ try {
     }
 
     $fields = 'n.id, n.subject AS title, n.description AS message, n.notice_date AS created_at,
+                n.allow_comments,
                 COALESCE(c.company_name, "Semua Perusahaan") AS company_name, n.company_id,
                 COALESCE(n.announcement_number, CONCAT("NO. ", LPAD(n.id, 3, "0"), "/HRD")) AS announcement_number,
                 n.target_division_id, d.name AS target_division_name,
@@ -398,6 +418,7 @@ try {
     $data = array();
     foreach ($rows as $row) {
         $row['target_type'] = isset($row['target_type']) ? (string)$row['target_type'] : 'all';
+        $row['allow_comments'] = isset($row['allow_comments']) ? (int)$row['allow_comments'] : 1;
         $row['target_filter_summary'] = isset($row['target_filter_summary']) && $row['target_filter_summary'] !== null
             ? (string)$row['target_filter_summary']
             : null;
