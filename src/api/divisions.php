@@ -40,6 +40,10 @@ function divisionsMapRow(array $row)
         'name' => (string)$row['name'],
         'division_name' => (string)$row['name'],
         'description' => isset($row['description']) ? (string)$row['description'] : '',
+        'head_employee_id' => isset($row['head_employee_id']) && $row['head_employee_id'] !== null ? (int)$row['head_employee_id'] : null,
+        'head_name' => isset($row['head_name']) ? (string)$row['head_name'] : '',
+        'ketua_employee_id' => isset($row['head_employee_id']) && $row['head_employee_id'] !== null ? (int)$row['head_employee_id'] : null,
+        'ketua_name' => isset($row['head_name']) ? (string)$row['head_name'] : '',
         'status' => isset($row['status']) ? (int)$row['status'] : 1,
         'employee_count' => isset($row['employee_count']) ? (int)$row['employee_count'] : 0,
         'departments' => $departments
@@ -66,6 +70,7 @@ try {
             'company_id' => 'INT(11) NULL',
             'name' => 'VARCHAR(100) NOT NULL',
             'description' => 'TEXT NULL',
+            'head_employee_id' => 'INT(11) NULL',
             'created_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
             'updated_at' => 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
         ) as $col => $def) {
@@ -119,6 +124,11 @@ if ($method === 'POST') {
     $name = isset($data['name']) ? $data['name']
         : (isset($data['division_name']) ? $data['division_name'] : '');
     $description = isset($data['description']) ? $data['description'] : null;
+    $headProvided = array_key_exists('head_employee_id', $data)
+        || array_key_exists('ketua_employee_id', $data);
+    $headEmployeeId = isset($data['head_employee_id'])
+        ? (int)$data['head_employee_id']
+        : (isset($data['ketua_employee_id']) ? (int)$data['ketua_employee_id'] : 0);
 
     try {
         if ($action === 'assign_division') {
@@ -151,7 +161,7 @@ if ($method === 'POST') {
             Json::ok('Departemen berhasil dipindahkan ke divisi', array('data' => $result));
         }
         if ($action === 'create') {
-            $newId = $master->addDivision($companyId, $name, $description);
+            $newId = $master->addDivision($companyId, $name, $description, $headEmployeeId);
             Json::out(array(
                 'status' => 'ok',
                 'success' => true,
@@ -168,7 +178,9 @@ if ($method === 'POST') {
                 $companyId,
                 array_key_exists('name', $data) || array_key_exists('division_name', $data) ? $name : null,
                 $description,
-                array_key_exists('description', $data)
+                array_key_exists('description', $data),
+                $headEmployeeId,
+                $headProvided
             );
             Json::ok('Divisi berhasil diperbarui', array('data' => divisionsDetail($pdo, $id, $companyId)));
         }

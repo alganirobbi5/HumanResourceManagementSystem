@@ -459,8 +459,13 @@ class CompanyMasterService
                 ? '(SELECT COUNT(*) FROM employees e WHERE e.company_id = d.company_id AND (e.division_id = d.id OR (e.department_id IN (SELECT id FROM departments dp WHERE dp.division_id = d.id AND dp.company_id = d.company_id))))'
                 : '(SELECT COUNT(*) FROM employees e WHERE e.company_id = d.company_id AND e.division_id = d.id)';
         }
-        $sql = 'SELECT d.id, d.company_id, d.name, d.description, d.status, ' . $empCountSql . ' AS employee_count
-                FROM divisions d WHERE d.status = 1';
+        $hasHead = $this->hasTable('employees') && $this->hasColumn('divisions', 'head_employee_id');
+        $headSelect = $hasHead
+            ? ', d.head_employee_id, TRIM(CONCAT(h.first_name, " ", h.last_name)) AS head_name'
+            : ', NULL AS head_employee_id, NULL AS head_name';
+        $headJoin = $hasHead ? ' LEFT JOIN employees h ON h.id = d.head_employee_id' : '';
+        $sql = 'SELECT d.id, d.company_id, d.name, d.description, d.status, ' . $empCountSql . ' AS employee_count' . $headSelect . '
+                FROM divisions d' . $headJoin . ' WHERE d.status = 1';
         $params = array();
         if ($companyId !== null) {
             $sql .= ' AND d.company_id = ?';
@@ -494,7 +499,7 @@ class CompanyMasterService
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    public function addDivision($companyId, $name, $description = null)
+    public function addDivision($companyId, $name, $description = null, $headEmployeeId = null)
     {
         $companyId = $this->companyValue($companyId);
         $name = trim((string)$name);
@@ -511,12 +516,43 @@ class CompanyMasterService
         if ($duplicate->fetch()) {
             throw new RuntimeException('Divisi sudah terdaftar', 409);
         }
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO divisions (company_id, name, description, status) VALUES (?, ?, ?, 1)'
+        $columns = 'company_id, name, description, status';
+        $placeholders = '?, ?, ?, 1';
+        $values = array(
+            (int)$companyId,
+            $name,
+            $description !== null && trim((string)$description) !== ''
+                ? trim((string)$description) : null,
         );
-        $stmt->execute(array((int)$companyId, $name, $description !== null && trim((string)$description) !== ''
-            ? trim((string)$description) : null));
+        if ($this->hasColumn('divisions', 'head_employee_id')) {
+            $columns .= ', head_employee_id';
+            $placeholders .= ', ?';
+            $values[] = $this->normalizeDivisionHead($headEmployeeId, $companyId);
+        }
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO divisions (' . $columns . ') VALUES (' . $placeholders . ')'
+        );
+        $stmt->execute($values);
         return (int)$this->pdo->lastInsertId();
+    }
+
+    private function normalizeDivisionHead($headEmployeeId, $companyId)
+    {
+        $head = (int)$headEmployeeId;
+        if ($head <= 0) {
+            return null;
+        }
+        if (!$this->hasTable('employees')) {
+            throw new InvalidArgumentException('Ketua divisi tidak ditemukan', 422);
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT id FROM employees WHERE id = ? AND company_id = ? LIMIT 1'
+        );
+        $stmt->execute(array($head, (int)$companyId));
+        if (!$stmt->fetch()) {
+            throw new InvalidArgumentException('Ketua divisi tidak ditemukan', 422);
+        }
+        return $head;
     }
 
     private function assertMasterNameAvailable($table, $column, $companyId, $value, $exceptId)
@@ -643,7 +679,7 @@ class CompanyMasterService
         return $stmt->rowCount() > 0;
     }
 
-    public function updateDivision($id, $companyId, $name, $description = null, $hasDescription = false)
+    public function updateDivision($id, $companyId, $name, $description = null, $hasDescription = false, $headEmployeeId = null, $hasHead = false)
     {
         $companyId = $this->companyValue($companyId);
         if ($companyId === null) {
@@ -674,6 +710,10 @@ class CompanyMasterService
         if ($hasDescription) {
             $sets[] = 'description = ?';
             $params[] = $description !== null && trim((string)$description) !== '' ? trim((string)$description) : null;
+        }
+        if ($hasHead && $this->hasColumn('divisions', 'head_employee_id')) {
+            $sets[] = 'head_employee_id = ?';
+            $params[] = $this->normalizeDivisionHead($headEmployeeId, $companyId);
         }
         if (!$sets) {
             throw new InvalidArgumentException('Tidak ada data yang diubah');
