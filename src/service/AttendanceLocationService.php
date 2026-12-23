@@ -117,21 +117,34 @@ class AttendanceLocationService
         $profileService = new CompanyProfileService($this->pdo);
         $locationRequired = $companyId !== null ? $profileService->isLocationRequired($companyId) : true;
 
-        // Kunci lokasi per karyawan: jika diatur (0/1), nilainya menimpa
-        // pengaturan perusahaan. Jika kosong, ikut pengaturan perusahaan.
+        // Kunci lokasi per karyawan: jika diatur, karyawan hanya boleh absen di
+        // lokasi yang dipilih HR. Nilai 0 berarti bebas absen.
+        $forcedLocationId = null;
         if ($employeeId !== null && (int)$employeeId > 0) {
             try {
                 $hasColumn = $this->pdo
                     ->query("SHOW COLUMNS FROM employees LIKE 'location_locked'")
                     ->fetch();
                 if ($hasColumn) {
-                    $stmtLock = $this->pdo->prepare(
-                        'SELECT location_locked FROM employees WHERE id = ? LIMIT 1'
-                    );
+                    $hasLocationColumn = $this->pdo
+                        ->query("SHOW COLUMNS FROM employees LIKE 'locked_location_id'")
+                        ->fetch();
+                    $sqlLock = $hasLocationColumn
+                        ? 'SELECT location_locked, locked_location_id FROM employees WHERE id = ? LIMIT 1'
+                        : 'SELECT location_locked FROM employees WHERE id = ? LIMIT 1';
+                    $stmtLock = $this->pdo->prepare($sqlLock);
                     $stmtLock->execute(array((int)$employeeId));
-                    $lockValue = $stmtLock->fetchColumn();
-                    if ($lockValue !== false && $lockValue !== null) {
-                        $locationRequired = ((int)$lockValue) === 1;
+                    $lockRow = $stmtLock->fetch(PDO::FETCH_ASSOC);
+                    if ($lockRow) {
+                        $lockValue = $lockRow['location_locked'];
+                        if ($lockValue !== null) {
+                            $locationRequired = ((int)$lockValue) === 1;
+                        }
+                        if ($hasLocationColumn
+                            && isset($lockRow['locked_location_id'])
+                            && (int)$lockRow['locked_location_id'] > 0) {
+                            $forcedLocationId = (int)$lockRow['locked_location_id'];
+                        }
                     }
                 }
             } catch (PDOException $e) {
@@ -139,6 +152,18 @@ class AttendanceLocationService
         }
 
         $locations = $this->locations($companyId);
+        if ($forcedLocationId !== null) {
+            $terpilih = array_values(array_filter(
+                $locations,
+                function ($lokasi) use ($forcedLocationId) {
+                    return (int)$lokasi['id'] === $forcedLocationId;
+                }
+            ));
+            if ($terpilih) {
+                $locations = $terpilih;
+                $locationRequired = true;
+            }
+        }
         $tolerance = $this->accuracy($gpsAccuracy);
         $nearest = null;
         $minDistance = null;

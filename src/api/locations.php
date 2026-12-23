@@ -33,6 +33,10 @@ try {
     if ($cek && $cek->fetch() === false) {
         $pdo->exec('ALTER TABLE employees ADD COLUMN location_locked TINYINT(1) NULL DEFAULT NULL');
     }
+    $cek = $pdo->query("SHOW COLUMNS FROM employees LIKE 'locked_location_id'");
+    if ($cek && $cek->fetch() === false) {
+        $pdo->exec('ALTER TABLE employees ADD COLUMN locked_location_id INT(11) NULL DEFAULT NULL');
+    }
 } catch (PDOException $e) {
 }
 
@@ -55,24 +59,57 @@ if ($method === 'POST' && in_array($action, array('create', 'tambah', 'add'), tr
     $action = 'create';
 }
 
-// HR dapat mengunci atau melepas kunci lokasi absen per karyawan.
+// HR dapat mengunci lokasi absen karyawan ke salah satu titik kantor,
+// melepasnya (bebas absen), atau mengikuti pengaturan perusahaan.
 if ($method === 'POST' && $action === 'set_user_lock') {
     $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
     $employeeId = isset($data['employee_id']) ? (int)$data['employee_id'] : 0;
     if ($employeeId <= 0) {
         Json::error('employee_id wajib diisi', 422);
     }
-    $locked = null;
-    if (array_key_exists('locked', $data) && $data['locked'] !== null) {
-        $locked = ((int)$data['locked']) ? 1 : 0;
+    $mode = strtolower(trim((string)(isset($data['mode']) ? $data['mode'] : '')));
+    $locationId = isset($data['location_id']) ? (int)$data['location_id'] : 0;
+    if ($mode === '' && array_key_exists('locked', $data)) {
+        $mode = ((int)$data['locked']) ? 'location' : 'free';
     }
-    $stmt = $pdo->prepare(
-        'UPDATE employees SET location_locked = ? WHERE id = ? AND company_id = ?'
+    if ($mode === 'free') {
+        $pdo->prepare(
+            'UPDATE employees SET location_locked = 0, locked_location_id = NULL
+             WHERE id = ? AND company_id = ?'
+        )->execute(array($employeeId, $companyId));
+        Json::ok('Kunci lokasi dilepas', array(
+            'employee_id' => $employeeId,
+            'mode' => 'free',
+        ));
+    }
+    if ($mode === 'default') {
+        $pdo->prepare(
+            'UPDATE employees SET location_locked = NULL, locked_location_id = NULL
+             WHERE id = ? AND company_id = ?'
+        )->execute(array($employeeId, $companyId));
+        Json::ok('Karyawan mengikuti pengaturan perusahaan', array(
+            'employee_id' => $employeeId,
+            'mode' => 'default',
+        ));
+    }
+    if ($locationId <= 0) {
+        Json::error('location_id wajib diisi', 422);
+    }
+    $cek = $pdo->prepare(
+        'SELECT id FROM office_locations WHERE id = ? AND company_id = ? LIMIT 1'
     );
-    $stmt->execute(array($locked, $employeeId, $companyId));
-    Json::ok('Pengaturan kunci lokasi diperbarui', array(
+    $cek->execute(array($locationId, $companyId));
+    if (!$cek->fetch()) {
+        Json::error('Lokasi kantor tidak ditemukan', 404);
+    }
+    $pdo->prepare(
+        'UPDATE employees SET location_locked = 1, locked_location_id = ?
+         WHERE id = ? AND company_id = ?'
+    )->execute(array($locationId, $employeeId, $companyId));
+    Json::ok('Lokasi absen karyawan dikunci', array(
         'employee_id' => $employeeId,
-        'locked' => $locked,
+        'mode' => 'location',
+        'location_id' => $locationId,
     ));
 }
 
