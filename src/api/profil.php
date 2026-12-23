@@ -306,12 +306,32 @@ if ($isHr && !$employee_id_from_client) {
     }
 
     $adminAccessFlags = profilAccessFlags();
+    $adminFirstName = trim((string)$user['display_name']);
+    $adminLastName = '';
+    if (!empty($user['admin_id'])) {
+        try {
+            $adminStmt = DBConnection::pdo()->prepare(
+                'SELECT first_name, last_name FROM admins WHERE id = ? LIMIT 1'
+            );
+            $adminStmt->execute(array((int)$user['admin_id']));
+            $adminRow = $adminStmt->fetch(PDO::FETCH_ASSOC);
+            if ($adminRow) {
+                if (trim((string)$adminRow['first_name']) !== '') {
+                    $adminFirstName = trim((string)$adminRow['first_name']);
+                }
+                $adminLastName = trim((string)$adminRow['last_name']);
+            }
+        } catch (PDOException $e) {
+        }
+    }
+    $adminNamaLengkap = trim($adminFirstName . ' ' . $adminLastName);
+    if ($adminNamaLengkap === '') $adminNamaLengkap = trim((string)$user['display_name']);
     Json::ok('Profil berhasil diambil', array('data' => array(
         'username' => $user['username'],
         'role' => $user['role'],
-        'nama_lengkap' => $user['display_name'],
-        'first_name' => $user['display_name'],
-        'last_name' => '',
+        'nama_lengkap' => $adminNamaLengkap,
+        'first_name' => $adminFirstName,
+        'last_name' => $adminLastName,
         'email' => $email,
         'phone' => '',
         'jabatan' => 'HR',

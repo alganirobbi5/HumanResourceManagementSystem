@@ -24,6 +24,24 @@ $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $profiles = new CompanyProfileService($pdo);
 $master = new CompanyMasterService($pdo);
 
+// Kolom nama depan/belakang untuk akun admins (selain kolom name).
+try {
+    $cek = $pdo->query("SHOW COLUMNS FROM admins LIKE 'first_name'");
+    if ($cek && $cek->fetch() === false) {
+        $pdo->exec('ALTER TABLE admins ADD COLUMN first_name VARCHAR(30) NULL AFTER name');
+    }
+    $cek = $pdo->query("SHOW COLUMNS FROM admins LIKE 'last_name'");
+    if ($cek && $cek->fetch() === false) {
+        $pdo->exec('ALTER TABLE admins ADD COLUMN last_name VARCHAR(30) NULL AFTER first_name');
+    }
+    $pdo->exec("UPDATE admins
+                SET first_name = SUBSTRING_INDEX(name, ' ', 1),
+                    last_name = TRIM(SUBSTRING(name, LENGTH(SUBSTRING_INDEX(name, ' ', 1)) + 1))
+                WHERE (first_name IS NULL OR first_name = '')
+                  AND name IS NOT NULL AND name <> ''");
+} catch (PDOException $e) {
+}
+
 try {
     if ($method === 'GET') {
         $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
@@ -151,6 +169,14 @@ try {
                 if (!empty($target['admin_id'])) {
                     $adminSets = array('name = ?');
                     $adminParams = array($username);
+                    if ($firstName !== null) {
+                        $adminSets[] = 'first_name = ?';
+                        $adminParams[] = $firstName;
+                    }
+                    if ($lastName !== null) {
+                        $adminSets[] = 'last_name = ?';
+                        $adminParams[] = $lastName;
+                    }
                     if ($password !== '') {
                         $adminSets[] = 'password = ?';
                         $adminParams[] = $password;
@@ -230,8 +256,8 @@ try {
             $employeeId = (int)$pdo->lastInsertId();
 
             $pdo->prepare(
-                'INSERT INTO admins (name, password, created_at) VALUES (?, ?, NOW())'
-            )->execute(array($username, $password));
+                'INSERT INTO admins (name, first_name, last_name, password, created_at) VALUES (?, ?, ?, ?, NOW())'
+            )->execute(array($username, $firstName, $lastName));
             $adminId = (int)$pdo->lastInsertId();
 
             $userColumns = 'employee_id, username, password_hash, role, company_id, is_active';

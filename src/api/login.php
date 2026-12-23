@@ -215,6 +215,80 @@ function findOrCreateEmployeeApiIdentity($pdo, $username, $password, $companyId 
     }
 }
 
+/**
+ * Terima username, first name, last name, atau nama lengkap sebagai
+ * identitas login. Kembalikan username kanonik bila ada kandidat yang
+ * password-nya cocok.
+ */
+function resolveLoginUsername(PDO $pdo, $input, $password, $companyId = null)
+{
+    $input = trim((string)$input);
+    if ($input === '') {
+        return $input;
+    }
+    try {
+        $stmt = $pdo->prepare('SELECT username FROM users WHERE username = ? LIMIT 1');
+        $stmt->execute(array($input));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            return (string)$row['username'];
+        }
+    } catch (PDOException $e) {
+    }
+
+    $bagian = preg_split('/\s+/', $input);
+    $depan = isset($bagian[0]) ? $bagian[0] : $input;
+    $belakang = count($bagian) > 1 ? $bagian[count($bagian) - 1] : $input;
+
+    // Karyawan: first_name, last_name, atau nama lengkap.
+    try {
+        $sql = 'SELECT id, user_name, password FROM employees
+                WHERE (first_name = ? OR last_name = ?
+                       OR CONCAT(first_name, " ", last_name) = ?
+                       OR (first_name = ? AND last_name = ?))';
+        $params = array($input, $input, $input, $depan, $belakang);
+        if ($companyId !== null) {
+            $sql .= ' AND company_id = ?';
+            $params[] = (int)$companyId;
+        }
+        $stmt = $pdo->prepare($sql . ' LIMIT 100');
+        $stmt->execute($params);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $stored = (string)$row['password'];
+            $ok = preg_match('/^\$2[aby]\$/', $stored) === 1
+                ? password_verify((string)$password, $stored)
+                : hash_equals($stored, (string)$password);
+            if ($ok && trim((string)$row['user_name']) !== '') {
+                return (string)$row['user_name'];
+            }
+        }
+    } catch (PDOException $e) {
+    }
+
+    // Akun admin legacy: name, first_name, last_name, atau nama lengkap.
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT name, password FROM admins
+             WHERE name = ? OR first_name = ? OR last_name = ?
+                OR CONCAT(first_name, " ", last_name) = ?
+             LIMIT 100'
+        );
+        $stmt->execute(array($input, $input, $input, $input));
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $stored = (string)$row['password'];
+            $ok = preg_match('/^\$2[aby]\$/', $stored) === 1
+                ? password_verify((string)$password, $stored)
+                : hash_equals($stored, (string)$password);
+            if ($ok) {
+                return (string)$row['name'];
+            }
+        }
+    } catch (PDOException $e) {
+    }
+
+    return $input;
+}
+
 $data = json_decode(file_get_contents("php://input"));
 
 if (!empty($data->username) && !empty($data->password)) {
@@ -271,6 +345,14 @@ if (!empty($data->username) && !empty($data->password)) {
             }
         }
         $companyId = $company ? (int)$company['id'] : null;
+
+        // Login boleh memakai username, first name, last name, atau nama lengkap.
+        $username = resolveLoginUsername(
+            $pdo,
+            $username,
+            (string)$password,
+            $isSuperLogin ? null : $companyId
+        );
 
         if (!$isSuperLogin) {
             findOrCreateEmployeeApiIdentity($pdo, $username, $password, $companyId);
