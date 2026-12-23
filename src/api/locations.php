@@ -28,6 +28,14 @@ $pdo = DBConnection::pdo();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $master = new CompanyMasterService($pdo);
 
+try {
+    $cek = $pdo->query("SHOW COLUMNS FROM employees LIKE 'location_locked'");
+    if ($cek && $cek->fetch() === false) {
+        $pdo->exec('ALTER TABLE employees ADD COLUMN location_locked TINYINT(1) NULL DEFAULT NULL');
+    }
+} catch (PDOException $e) {
+}
+
 $data = in_array($method, array('POST', 'PUT', 'PATCH', 'DELETE'), true)
     ? Json::readRequest()
     : array();
@@ -45,6 +53,27 @@ if ($method === 'POST' && in_array($action, array('delete', 'hapus', 'remove'), 
 }
 if ($method === 'POST' && in_array($action, array('create', 'tambah', 'add'), true)) {
     $action = 'create';
+}
+
+// HR dapat mengunci atau melepas kunci lokasi absen per karyawan.
+if ($method === 'POST' && $action === 'set_user_lock') {
+    $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
+    $employeeId = isset($data['employee_id']) ? (int)$data['employee_id'] : 0;
+    if ($employeeId <= 0) {
+        Json::error('employee_id wajib diisi', 422);
+    }
+    $locked = null;
+    if (array_key_exists('locked', $data) && $data['locked'] !== null) {
+        $locked = ((int)$data['locked']) ? 1 : 0;
+    }
+    $stmt = $pdo->prepare(
+        'UPDATE employees SET location_locked = ? WHERE id = ? AND company_id = ?'
+    );
+    $stmt->execute(array($locked, $employeeId, $companyId));
+    Json::ok('Pengaturan kunci lokasi diperbarui', array(
+        'employee_id' => $employeeId,
+        'locked' => $locked,
+    ));
 }
 
 function targetCompanyId($isSuperAdmin, array $data, PDO $pdo)

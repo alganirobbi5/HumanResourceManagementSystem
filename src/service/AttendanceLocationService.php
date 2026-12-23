@@ -103,7 +103,7 @@ class AttendanceLocationService
      * Validasi semua titik kantor; mengembalikan lokasi terdekat beserta
      * jarak dan batas efektif (radius + toleransi akurasi GPS).
      */
-    public function validate($latitude, $longitude, $gpsAccuracy = null, $companyId = null)
+    public function validate($latitude, $longitude, $gpsAccuracy = null, $companyId = null, $employeeId = null)
     {
         $latitude = $this->coordinate($latitude, 'latitude');
         $longitude = $this->coordinate($longitude, 'longitude');
@@ -116,6 +116,27 @@ class AttendanceLocationService
 
         $profileService = new CompanyProfileService($this->pdo);
         $locationRequired = $companyId !== null ? $profileService->isLocationRequired($companyId) : true;
+
+        // Kunci lokasi per karyawan: jika diatur (0/1), nilainya menimpa
+        // pengaturan perusahaan. Jika kosong, ikut pengaturan perusahaan.
+        if ($employeeId !== null && (int)$employeeId > 0) {
+            try {
+                $hasColumn = $this->pdo
+                    ->query("SHOW COLUMNS FROM employees LIKE 'location_locked'")
+                    ->fetch();
+                if ($hasColumn) {
+                    $stmtLock = $this->pdo->prepare(
+                        'SELECT location_locked FROM employees WHERE id = ? LIMIT 1'
+                    );
+                    $stmtLock->execute(array((int)$employeeId));
+                    $lockValue = $stmtLock->fetchColumn();
+                    if ($lockValue !== false && $lockValue !== null) {
+                        $locationRequired = ((int)$lockValue) === 1;
+                    }
+                }
+            } catch (PDOException $e) {
+            }
+        }
 
         $locations = $this->locations($companyId);
         $tolerance = $this->accuracy($gpsAccuracy);
