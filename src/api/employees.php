@@ -38,6 +38,52 @@ $companyId = Auth::companyId();
 $db = new DBConnection();
 $master = new CompanyMasterService($db->getPdo());
 
+/** Pastikan kolom kunci lokasi ada walau endpoint migrasi belum pernah dipanggil. */
+function employeesEnsureColumns($pdo)
+{
+    $columns = array(
+        'location_locked' => 'TINYINT(1) NULL DEFAULT NULL',
+        'locked_location_id' => 'INT(11) NULL DEFAULT NULL',
+    );
+    foreach ($columns as $name => $definition) {
+        try {
+            $exists = $pdo->query("SHOW COLUMNS FROM employees LIKE '$name'")->fetch();
+            if (!$exists) {
+                $pdo->exec('ALTER TABLE employees ADD COLUMN ' . $name . ' ' . $definition);
+            }
+        } catch (Throwable $e) {
+            error_log('employees.php ensure column ' . $name . ': ' . $e->getMessage());
+        }
+    }
+}
+
+/** Select kolom kunci lokasi yang benar-benar tersedia agar query tidak 500. */
+function employeesLocationSelect($pdo)
+{
+    $hasLocked = false;
+    $hasLockedId = false;
+    try {
+        $stmt = $pdo->query('SHOW COLUMNS FROM employees');
+        if ($stmt) {
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $col) {
+                if (isset($col['Field']) && $col['Field'] === 'location_locked') {
+                    $hasLocked = true;
+                }
+                if (isset($col['Field']) && $col['Field'] === 'locked_location_id') {
+                    $hasLockedId = true;
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('employees.php inspect columns: ' . $e->getMessage());
+    }
+    return ($hasLocked ? 'e.location_locked' : 'NULL AS location_locked')
+        . ', '
+        . ($hasLockedId ? 'e.locked_location_id' : 'NULL AS locked_location_id');
+}
+
+employeesEnsureColumns($db->getPdo());
+
 function employeesPathId()
 {
     $path = isset($_SERVER['PATH_INFO']) ? trim((string)$_SERVER['PATH_INFO'], '/') : '';
@@ -149,7 +195,7 @@ function employeesFetchRow($db, $employeeId, $companyId)
     $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
                    COALESCE(NULLIF(u.username, ""), e.user_name) AS username, u.avatar,
                    TRIM(CONCAT(e.first_name, " ", e.last_name)) AS full_name,
-               e.email AS email, e.mobile_no AS phone, e.gender, e.location_locked, e.locked_location_id,
+               e.email AS email, e.mobile_no AS phone, e.gender, ' . employeesLocationSelect($db->getPdo()) . ',
                c.company_name, c.company_code,
                CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
                 e.department_id, d.name AS department_name,
@@ -630,8 +676,7 @@ $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
                e.email AS email,
                e.mobile_no AS phone,
                e.gender,
-               e.location_locked,
-               e.locked_location_id,
+               ' . employeesLocationSelect($db->getPdo()) . ',
                c.company_name, c.company_code,
                CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader,
                 e.department_id, d.name AS department_name,
