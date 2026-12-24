@@ -156,8 +156,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+// Super Admin tidak punya data karyawan: profilnya diambil dari akun login.
+$isSuperAdminTanpaKaryawan = Auth::isSuperAdmin() && empty($user['employee_id']);
+
 // Karyawan biasa hanya boleh melihat profil sendiri
-if (!$isHr) {
+if (!$isHr && !$isSuperAdminTanpaKaryawan) {
     // Ambil profil dari employee_id di session, abaikan parameter dari client
     $my_employee_id = $user['employee_id'];
     if (!$my_employee_id) {
@@ -218,6 +221,7 @@ if (!$isHr) {
 if ($isHr && $employee_id_from_client) {
     // Validasi: employee_id dari client harus berupa angka
     $target_employee_id = (int)$employee_id_from_client;
+    $companyId = Auth::companyId();
 
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -236,8 +240,10 @@ if ($isHr && $employee_id_from_client) {
                            LEFT JOIN divisions dv ON dv.id = COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0))
                            LEFT JOIN employee_designations dg ON dg.id = e.designation_id
                            LEFT JOIN leave_leaders ll ON ll.user_id = u.id
-                            WHERE u.employee_id = ? LIMIT 1");
-    $stmt->execute([$target_employee_id]);
+                            WHERE u.employee_id = ?" . ($companyId !== null ? ' AND e.company_id = ?' : '') . " LIMIT 1");
+    $stmt->execute($companyId !== null
+        ? array($target_employee_id, (int)$companyId)
+        : array($target_employee_id));
     $profil = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$profil) {
@@ -274,7 +280,8 @@ if ($isHr && $employee_id_from_client) {
 }
 
 // Admin HR tanpa employee_id: profil diambil dari identitas akun yang login.
-if ($isHr && !$employee_id_from_client) {
+if ($isSuperAdminTanpaKaryawan || ($isHr && !$employee_id_from_client)) {
+    $jabatanAkun = $isSuperAdminTanpaKaryawan ? 'Super Admin' : 'HR';
     $email = null;
     try {
         $pdo = DBConnection::pdo();
@@ -334,11 +341,11 @@ if ($isHr && !$employee_id_from_client) {
         'last_name' => $adminLastName,
         'email' => $email,
         'phone' => '',
-        'jabatan' => 'HR',
-        'position_name' => 'HR',
-        'designation_title' => 'HR',
-        'designation_name' => 'HR',
-        'effective_position' => 'HR',
+        'jabatan' => $jabatanAkun,
+        'position_name' => $jabatanAkun,
+        'designation_title' => $jabatanAkun,
+        'designation_name' => $jabatanAkun,
+        'effective_position' => $jabatanAkun,
         'is_hr' => $adminAccessFlags['is_hr'],
         'is_slt' => $adminAccessFlags['is_slt'],
         'can_approve' => $adminAccessFlags['can_approve'],

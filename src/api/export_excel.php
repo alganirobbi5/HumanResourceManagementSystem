@@ -6,7 +6,8 @@ require_once __DIR__ . '/../service/AttendanceService.php';
 
 date_default_timezone_set('Asia/Jakarta');
 
-$user = Auth::requireApi();
+// Berisi absensi seluruh karyawan, jadi hanya untuk HR.
+$user = Auth::requireApiHr();
 $companyId = Auth::companyId();
 
 try {

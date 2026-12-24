@@ -190,6 +190,22 @@ function employeesMapRow($row)
     return array_merge($mapped, $extra);
 }
 
+/** Data pribadi hanya untuk HR, Super Admin, dan pemilik datanya sendiri. */
+function employeesHidePrivate(array $row, array $user)
+{
+    $own = !empty($user['employee_id']) && (int)$user['employee_id'] === (int)$row['employee_id'];
+    if ($own || Auth::isHr() || Auth::isSuperAdmin()) {
+        return $row;
+    }
+    foreach (array(
+        'address', 'ktp_number', 'npwp_number', 'bpjs_kesehatan', 'bpjs_ketenagakerjaan',
+        'bank_name', 'bank_account', 'emergency_contact_name', 'emergency_contact_phone'
+    ) as $field) {
+        $row[$field] = '';
+    }
+    return $row;
+}
+
 function employeesFetchRow($db, $employeeId, $companyId)
 {
     $sql = 'SELECT u.id AS user_id, e.id AS employee_id, u.role AS user_role,
@@ -723,7 +739,7 @@ $rows = $db->selectAll($sql, $params);
 
 $data = array();
 foreach ($rows as $row) {
-    $data[] = employeesMapRow($row);
+    $data[] = employeesHidePrivate(employeesMapRow($row), $user);
 }
 
 Json::ok('OK', array('data' => $data));

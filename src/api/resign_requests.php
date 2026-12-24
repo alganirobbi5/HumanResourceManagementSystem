@@ -600,6 +600,11 @@ if ($action === 'reactivate') {
     if ($employeeId <= 0) {
         Json::error('employee_id wajib diisi', 422);
     }
+    $target = $db->selectOne('SELECT id, company_id FROM employees WHERE id = ? LIMIT 1', array($employeeId));
+    if (!$target || ($companyId !== null && !empty($target['company_id'])
+        && (int)$target['company_id'] !== (int)$companyId)) {
+        Json::error('Karyawan tidak ditemukan', 404);
+    }
     $targetUser = $db->selectOne('SELECT id FROM users WHERE employee_id = ? LIMIT 1', array($employeeId));
     if ($targetUser) {
         try {
