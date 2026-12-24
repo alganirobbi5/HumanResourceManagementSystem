@@ -17,6 +17,7 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../common/Config.php';
 require_once __DIR__ . '/../common/Attachments.php';
+require_once __DIR__ . '/../service/NotificationService.php';
 
 try {
     $user = Auth::requireApi();
@@ -830,6 +831,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = (int)$pdo->lastInsertId();
             HrisAttachments::save($pdo, 'performance', $id, $files);
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            (new NotificationService())->performanceSubmitted($row);
             Json::out(array(
                 'success' => true,
                 'message' => 'Pengajuan performance berhasil dibuat',
@@ -864,6 +866,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $stmt->execute(array($targetEmployeeId, $userId, $id, $companyKeyValue));
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            (new NotificationService())->performanceAssigned($row);
             Json::ok('Karyawan tujuan berhasil dipilih', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
         }
 
@@ -914,6 +917,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            (new NotificationService())->performanceReplied($row, $userId, 'Revisi Performance', 'mengirim revisi untuk');
             Json::ok('Revisi berhasil dikirim', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
         }
 
@@ -942,6 +946,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $stmt->execute(array($status, $notes !== '' ? $notes : null, $id, $companyKeyValue));
             $row = perfFetchRow($pdo, $id, $companyKeyValue);
+            (new NotificationService())->performanceReviewed($row);
             Json::ok('Status performance berhasil diperbarui', array('data' => perfPrepareRow($row, $userId, array(), $pdo)));
         }
 
@@ -970,6 +975,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $commentId = (int)$pdo->lastInsertId();
             $pdo->prepare('UPDATE performance_submissions SET updated_at = NOW() WHERE id = ?')
                 ->execute(array($id));
+            (new NotificationService())->performanceReplied($row, $userId, 'Komentar Performance', 'mengomentari');
             Json::ok('Komentar berhasil dikirim', array('data' => array(
                 'id' => $commentId,
                 'komentar' => $komentar,

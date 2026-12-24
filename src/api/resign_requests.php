@@ -26,6 +26,7 @@ require_once __DIR__ . '/../common/Json.php';
 require_once __DIR__ . '/../common/DBConnection.php';
 require_once __DIR__ . '/../service/EmployeeAccountService.php';
 require_once __DIR__ . '/../helper/UploadStorage.php';
+require_once __DIR__ . '/../service/NotificationService.php';
 
 // Selalu balas JSON yang jelas dan catat detailnya ke error log server,
 // supaya kegagalan tidak menjadi "HTTP 500 dengan body kosong".
@@ -452,6 +453,12 @@ if ($action === 'create') {
         Json::error('Gagal menyimpan pengajuan resign', 500);
     }
 
+    if (!$byHr) {
+        $heads = $status === 'pending_leader'
+            ? $leaderService->ownDivisionHeads($targetEmployeeId, $companyId) : array();
+        (new NotificationService())->resignWaiting($newId, $targetEmployeeId, $status, $heads);
+    }
+
     Json::ok(
         $byHr
             ? 'Data resign berhasil disimpan'
@@ -480,6 +487,10 @@ if ($action === 'cancel') {
         'UPDATE resign_requests SET status = "cancelled", updated_at = NOW() WHERE id = ?',
         array($id)
     );
+    $statusLama = strtolower((string)$row['status']);
+    $heads = $statusLama === 'pending_leader'
+        ? $leaderService->ownDivisionHeads((int)$row['employee_id'], $companyId) : array();
+    (new NotificationService())->resignWaiting($id, (int)$row['employee_id'], $statusLama, $heads, true);
     Json::ok('Pengajuan resign dibatalkan');
 }
 
@@ -524,6 +535,7 @@ if ($action === 'leader_review') {
          WHERE id = ?',
         array($status, $userId, $note, $id)
     );
+    (new NotificationService())->resignDecided($row, $status, false, $note);
     Json::ok(
         $status === 'pending'
             ? 'Pengajuan diteruskan ke HR'
@@ -586,6 +598,7 @@ if ($action === 'review' || $action === 'approve' || $action === 'reject') {
         Json::error('Gagal memproses pengajuan resign', 500);
     }
 
+    (new NotificationService())->resignDecided($row, $status, true, $note);
     Json::ok(
         $status === 'approved' ? 'Resign disetujui' : 'Pengajuan resign ditolak',
         array('data' => array('id' => $id, 'status' => $status))
