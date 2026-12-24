@@ -48,8 +48,10 @@ try {
     $pdo->beginTransaction();
 
     $hasCategory = (bool)$pdo->query("SHOW COLUMNS FROM leaves LIKE 'leave_category'")->fetch();
-    $selectSql = 'SELECT id, employee_id, status, leader_user_id, leave_from, total_leave'
-        . ($hasCategory ? ', leave_category' : '') . ' FROM leaves WHERE id = ?';
+    $hasReplacement = (bool)$pdo->query("SHOW COLUMNS FROM leaves LIKE 'replacement_employee_id'")->fetch();
+    $selectSql = 'SELECT id, employee_id, status, leader_user_id, leave_from, leave_to, total_leave'
+        . ($hasCategory ? ', leave_category' : '')
+        . ($hasReplacement ? ', replacement_employee_id' : '') . ' FROM leaves WHERE id = ?';
     $selectParams = array($leaveId);
     if ($companyId !== null) {
         $selectSql .= ' AND company_id = ?';
@@ -159,6 +161,10 @@ try {
         }
     }
     $pdo->commit();
+
+    require_once __DIR__ . '/../service/NotificationService.php';
+    $notifikasi = new NotificationService();
+    $notifikasi->leaveDecided($leave, $decision === 'approved', $leaderName, $catatan);
 
     Json::ok('Status cuti berhasil diperbarui', array('data' => array(
         'leave_id' => $leaveId,

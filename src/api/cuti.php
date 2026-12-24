@@ -184,13 +184,18 @@ try {
     $stmt = $pdo->prepare('INSERT INTO leaves (' . implode(', ', $columns) . ') VALUES (' .
         implode(', ', array_fill(0, count($values), '?')) . ')');
     $stmt->execute($values);
+    $leaveId = (int)$pdo->lastInsertId();
+
+    require_once __DIR__ . '/../service/NotificationService.php';
+    $notifikasi = new NotificationService();
+    $notifikasi->leaveSubmitted($leaveId, (int)$pemohonEmployeeId, $leaderUserId, $startDate, $endDate);
 
     echo json_encode(array(
         'success' => true,
         'status' => 'success',
         'message' => 'Pengajuan cuti berhasil dikirim',
         'data' => array(
-            'id' => (int)$pdo->lastInsertId(),
+            'id' => $leaveId,
             'leader_user_id' => $leaderUserId,
             'leave_category' => $normalized['leave_category'],
             'start_time' => $normalized['start_time'],
