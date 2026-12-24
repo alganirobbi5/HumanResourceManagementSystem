@@ -53,7 +53,7 @@ function laporanAdminKolomTersedia($db, $table, $column)
 }
 
 try {
-    $db = DBConnection::get();
+    $db = new DBConnection();
 
     if (!$db->selectOne("SHOW TABLES LIKE 'admin_attendances'")) {
         Json::ok('Belum ada data absensi Admin HR', array('data' => array()));

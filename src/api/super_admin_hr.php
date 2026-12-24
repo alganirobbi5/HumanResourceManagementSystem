@@ -257,7 +257,7 @@ try {
 
             $pdo->prepare(
                 'INSERT INTO admins (name, first_name, last_name, password, created_at) VALUES (?, ?, ?, ?, NOW())'
-            )->execute(array($username, $firstName, $lastName));
+            )->execute(array($username, $firstName, $lastName, $password));
             $adminId = (int)$pdo->lastInsertId();
 
             $userColumns = 'employee_id, username, password_hash, role, company_id, is_active';

@@ -62,10 +62,10 @@ try {
     $leaderColumn = $pdo->query("SHOW COLUMNS FROM leaves LIKE 'leader_user_id'");
     $hasLeaderColumn = $leaderColumn && $leaderColumn->fetch();
     if (!$isHr && $isLeader && $hasLeaderColumn) {
-        $scopeFilter = ' AND leader_user_id = ?';
+        $scopeFilter .= ' AND leader_user_id = ?';
         $params[] = $userId;
     } elseif (!$isHr && $user['employee_id'] !== null) {
-        $scopeFilter = ' AND employee_id = ?';
+        $scopeFilter .= ' AND employee_id = ?';
         $params[] = (int)$user['employee_id'];
     }
 

@@ -36,6 +36,11 @@ try {
     if ($companyId === null) {
         $companyId = 1;
     }
+    $dipakai = $pdo->prepare('SELECT id FROM companies WHERE company_code = ? AND id <> ? LIMIT 1');
+    $dipakai->execute(array($kode, (int)$companyId));
+    if ($dipakai->fetch()) {
+        Json::error('Kode perusahaan sudah digunakan', 409);
+    }
     $profiles = new CompanyProfileService($pdo);
     $profiles->upsert($companyId, $nama, $kode, null, $logo);
     $profiles->syncCompany($companyId, $nama, $kode);
