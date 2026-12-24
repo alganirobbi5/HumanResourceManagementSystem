@@ -113,6 +113,54 @@ if ($method === 'POST' && $action === 'set_user_lock') {
     ));
 }
 
+// Aturan yang sama untuk seluruh karyawan aktif dalam satu divisi sekaligus.
+// Divisi mengikuti departemen lebih dulu, sama seperti employees.php.
+if ($method === 'POST' && $action === 'set_division_lock') {
+    $companyId = targetCompanyId($isSuperAdmin, $data, $pdo);
+    $divisionId = isset($data['division_id']) ? (int)$data['division_id'] : 0;
+    $mode = isset($data['mode']) ? strtolower(trim((string)$data['mode'])) : '';
+    $locationId = null;
+    if ($divisionId <= 0) {
+        Json::error('division_id wajib diisi', 422);
+    }
+    if (!in_array($mode, array('location', 'free', 'default'), true)) {
+        Json::error('mode harus location, free, atau default', 422);
+    }
+    try {
+        if ($mode === 'location') {
+            $locationId = isset($data['location_id']) ? (int)$data['location_id'] : 0;
+            if (!$master->officeLocation($locationId, $companyId)) {
+                Json::error('Lokasi kantor tidak ditemukan', 404);
+            }
+        }
+        $stmt = $pdo->prepare(
+            'SELECT e.id FROM employees e
+             LEFT JOIN departments d ON d.id = e.department_id
+             WHERE e.company_id = ? AND e.status = 1
+               AND COALESCE(NULLIF(d.division_id, 0), NULLIF(e.division_id, 0)) = ?'
+        );
+        $stmt->execute(array($companyId, $divisionId));
+        $ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+        if (!$ids) {
+            Json::error('Belum ada karyawan aktif di divisi ini', 404);
+        }
+        $locked = array('location' => 1, 'free' => 0, 'default' => null);
+        $pdo->prepare(
+            'UPDATE employees SET location_locked = ?, locked_location_id = ?
+             WHERE id IN (' . implode(',', $ids) . ')'
+        )->execute(array($locked[$mode], $locationId));
+        Json::ok('Lokasi absen ' . count($ids) . ' karyawan diperbarui', array(
+            'division_id' => $divisionId,
+            'mode' => $mode,
+            'location_id' => $locationId,
+            'employee_count' => count($ids),
+        ));
+    } catch (PDOException $e) {
+        error_log('locations.php set_division_lock: ' . $e->getMessage());
+        Json::error('Gagal mengatur lokasi absen divisi', 500);
+    }
+}
+
 function targetCompanyId($isSuperAdmin, array $data, PDO $pdo)
 {
     if (!$isSuperAdmin) {
