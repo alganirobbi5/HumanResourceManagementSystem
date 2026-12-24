@@ -1,0 +1,9 @@
+<?php
+
+// Salin menjadi google_maps.local.php (tidak di-commit) lalu isi API key.
+// Bisa juga lewat environment HRIS_GOOGLE_MAPS_KEY.
+// Google Cloud: aktifkan penagihan dan "Map Tiles API", lalu batasi key ini
+// hanya untuk Map Tiles API dan IP server.
+return array(
+    'api_key' => '',
+);
