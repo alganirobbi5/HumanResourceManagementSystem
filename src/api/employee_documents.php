@@ -6,6 +6,8 @@
  * - GET  : daftar dokumen milik sendiri; HR boleh meminta milik karyawan lain
  *          dengan ?employee_id=, atau seluruh dokumen karyawan ?semua=1.
  * - POST : unggah dokumen (multipart, field `file`) atau hapus dokumen.
+ *          Jenis dan ukuran file tidak dibatasi oleh endpoint; batas tetap
+ *          mengikuti konfigurasi PHP (upload_max_filesize / post_max_size).
  *          Karyawan hanya dapat mengubah dokumen miliknya sendiri (HR read-only
  *          untuk dokumen karyawan lain).
  */
@@ -181,20 +183,9 @@ if ($file === null || (int)$file['error'] === UPLOAD_ERR_NO_FILE) {
 }
 
 $original = basename((string)$file['name']);
-$ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-$allowed = array(
-    'pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp',
-    'txt', 'xls', 'xlsx', 'ppt', 'pptx',
-);
-if (!in_array($ext, $allowed, true)) {
-    Json::error(
-        'Format dokumen tidak didukung (PDF, DOC/DOCX, XLS/XLSX, PPT, TXT, JPG/PNG/WEBP)',
-        422
-    );
-}
 
 try {
-    $stored = UploadStorage::storeUploadedFile($file, 'dokumen_pribadi', 20 * 1024 * 1024);
+    $stored = UploadStorage::storeUploadedFile($file, 'dokumen_pribadi', PHP_INT_MAX);
 } catch (Exception $e) {
     Json::error('Gagal menyimpan dokumen: ' . $e->getMessage(), 422);
 }
