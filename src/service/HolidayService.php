@@ -6,7 +6,13 @@ class HolidayService
 {
     const ICS_URL = 'https://calendar.google.com/calendar/ical/id.indonesian%23holiday%40group.v.calendar.google.com/public/basic.ics';
 
+    /** Jeda antar percobaan unduh saat kalender belum tersedia (detik). */
+    const SYNC_RETRY_SECONDS = 21600;
+    /** Batas total waktu unduh agar halaman tidak menunggu lama (detik). */
+    const SYNC_MAX_SECONDS = 8;
+
     private static $autoSynced = false;
+    private $syncDeadline = null;
     private $pdo;
 
     public function __construct(PDO $pdo = null)
@@ -40,11 +46,17 @@ class HolidayService
         if (!function_exists('curl_init')) {
             return null;
         }
+        $remaining = $this->syncDeadline === null
+            ? self::SYNC_MAX_SECONDS
+            : (int)ceil($this->syncDeadline - microtime(true));
+        if ($remaining <= 0) {
+            return null;
+        }
         $ch = curl_init($url);
         curl_setopt_array($ch, array(
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 8,
-            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => min(5, $remaining),
+            CURLOPT_CONNECTTIMEOUT => min(3, $remaining),
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_USERAGENT => 'HRMS Holiday Sync/1.0',
             CURLOPT_SSL_VERIFYPEER => true,
@@ -203,6 +215,18 @@ class HolidayService
         return $saved;
     }
 
+    /** True bila unduhan baru saja dicoba, supaya tiap request tidak mengulangnya. */
+    private function recentlyTried()
+    {
+        $marker = rtrim(sys_get_temp_dir(), '/\\') . '/hrms_libur_' . md5(__DIR__);
+        clearstatcache(true, $marker);
+        if (is_file($marker) && time() - (int)@filemtime($marker) < self::SYNC_RETRY_SECONDS) {
+            return true;
+        }
+        @touch($marker);
+        return false;
+    }
+
     public function syncNational($force = false, $years = null)
     {
         if (!is_array($years) || !$years) {
@@ -216,10 +240,11 @@ class HolidayService
             }
         }
         self::$autoSynced = true;
-        if (!$pending) {
+        if (!$pending || (!$force && $this->recentlyTried())) {
             return array('synced' => 0, 'years' => array(), 'skipped' => true, 'source' => null);
         }
 
+        $this->syncDeadline = microtime(true) + self::SYNC_MAX_SECONDS;
         $source = null;
         $allEvents = array();
         $ics = $this->httpGet(self::ICS_URL);

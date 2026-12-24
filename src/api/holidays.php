@@ -31,7 +31,7 @@ try {
             ? $service->upcoming()
             : $service->listing(null, $year, true);
         $extra = array('data' => $data, 'sync' => $sync);
-        if (!$upcoming && Auth::isHr() && $companyId !== null) {
+        if (!$upcoming && $companyId !== null) {
             $extra['company_holidays'] = $service->companyListing($companyId, $year);
         }
         Json::ok('OK', $extra);
