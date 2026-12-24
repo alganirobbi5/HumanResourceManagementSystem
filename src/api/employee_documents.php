@@ -4,8 +4,10 @@
  * Dokumen pribadi karyawan (CV, ijazah, sertifikat, dll).
  *
  * - GET  : daftar dokumen milik sendiri; HR boleh meminta milik karyawan lain
- *          dengan ?employee_id=.
+ *          dengan ?employee_id=, atau seluruh dokumen karyawan ?semua=1.
  * - POST : unggah dokumen (multipart, field `file`) atau hapus dokumen.
+ *          Karyawan hanya dapat mengubah dokumen miliknya sendiri (HR read-only
+ *          untuk dokumen karyawan lain).
  */
 
 header("Access-Control-Allow-Origin: *");
@@ -61,6 +63,9 @@ function employeeDocMap(array $row)
         'mime' => (string)(isset($row['mime']) ? $row['mime'] : ''),
         'size' => isset($row['size']) ? (int)$row['size'] : 0,
         'created_at' => (string)(isset($row['created_at']) ? $row['created_at'] : ''),
+        'employee_name' => (string)(isset($row['employee_name']) ? $row['employee_name'] : ''),
+        'employee_username' => (string)(isset($row['employee_username']) ? $row['employee_username'] : ''),
+        'employee_nik' => (string)(isset($row['employee_nik']) ? $row['employee_nik'] : ''),
     );
 }
 
@@ -75,6 +80,29 @@ function employeeDocCompanyId(PDO $pdo, int $employeeId)
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
+    $semua = isset($_GET['semua'])
+        && in_array(strtolower(trim((string)$_GET['semua'])), array('1', 'true', 'yes'), true);
+    if ($semua && $isHr) {
+        $companyId = Auth::companyId();
+        $sql = 'SELECT d.*,
+                       TRIM(CONCAT(e.first_name, " ", e.last_name)) AS employee_name,
+                       e.user_name AS employee_username,
+                       e.nik AS employee_nik
+                FROM employee_documents d
+                INNER JOIN employees e ON e.id = d.employee_id
+                WHERE d.status = 1';
+        $params = array();
+        if ($companyId !== null) {
+            $sql .= ' AND COALESCE(d.company_id, e.company_id) = ?';
+            $params[] = $companyId;
+        }
+        $sql .= ' ORDER BY TRIM(CONCAT(e.first_name, " ", e.last_name)), d.id DESC';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = array_map('employeeDocMap', $stmt->fetchAll(PDO::FETCH_ASSOC));
+        Json::ok('OK', array('data' => $rows, 'documents' => $rows, 'read_only' => true));
+    }
+
     $employeeId = isset($_GET['employee_id']) ? (int)$_GET['employee_id'] : 0;
     if ($employeeId <= 0) {
         $employeeId = $ownEmployeeId;
@@ -86,13 +114,22 @@ if ($method === 'GET') {
         Json::error('Anda hanya dapat melihat dokumen sendiri', 403);
     }
     $stmt = $pdo->prepare(
-        'SELECT * FROM employee_documents
-         WHERE employee_id = ? AND status = 1
-         ORDER BY id DESC'
+        'SELECT d.*,
+                TRIM(CONCAT(e.first_name, " ", e.last_name)) AS employee_name,
+                e.user_name AS employee_username,
+                e.nik AS employee_nik
+         FROM employee_documents d
+         LEFT JOIN employees e ON e.id = d.employee_id
+         WHERE d.employee_id = ? AND d.status = 1
+         ORDER BY d.id DESC'
     );
     $stmt->execute(array($employeeId));
     $rows = array_map('employeeDocMap', $stmt->fetchAll(PDO::FETCH_ASSOC));
-    Json::ok('OK', array('data' => $rows, 'documents' => $rows));
+    Json::ok('OK', array(
+        'data' => $rows,
+        'documents' => $rows,
+        'read_only' => $employeeId !== $ownEmployeeId,
+    ));
 }
 
 if ($method !== 'POST') {
@@ -117,7 +154,7 @@ if ($action === 'delete' || $action === 'hapus') {
     if (!$row) {
         Json::error('Dokumen tidak ditemukan', 404);
     }
-    if ((int)$row['employee_id'] !== $ownEmployeeId && !$isHr) {
+    if ((int)$row['employee_id'] !== $ownEmployeeId || $ownEmployeeId <= 0) {
         Json::error('Anda hanya dapat menghapus dokumen sendiri', 403);
     }
     $pdo->prepare('UPDATE employee_documents SET status = 0 WHERE id = ?')
@@ -132,7 +169,7 @@ if ($employeeId <= 0) {
 if ($employeeId <= 0) {
     Json::error('employee_id wajib diisi', 422);
 }
-if ($employeeId !== $ownEmployeeId && !$isHr) {
+if ($employeeId !== $ownEmployeeId || $ownEmployeeId <= 0) {
     Json::error('Anda hanya dapat mengunggah dokumen sendiri', 403);
 }
 
