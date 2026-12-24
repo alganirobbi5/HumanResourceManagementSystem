@@ -362,8 +362,8 @@ class LeaveService
         if ($currentUserId !== null && $leaderUserId === (int)$currentUserId) {
             throw new InvalidArgumentException('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
         }
-        if ($leaderUserId <= 0 || !$this->leaders->isLeader($leaderUserId, $companyId)) {
-            throw new InvalidArgumentException('Leader persetujuan cuti tidak valid', 422);
+        if ($leaderUserId <= 0 || !$this->leaders->isHeadApprover($leaderUserId, $companyId)) {
+            throw new InvalidArgumentException('Pemberi persetujuan cuti harus Head Divisi yang terdaftar', 422);
         }
 
         $totalDays = $normalized['days'] !== null
@@ -903,7 +903,11 @@ class LeaveService
         $isPrivileged = in_array($roleLower, array('admin', 'super_admin', 'superadmin'), true);
         if (!$isPrivileged && !empty($row['leader_user_id'])
             && (int)$row['leader_user_id'] !== (int)$approverUserId) {
-            throw new RuntimeException('Pengajuan cuti ini ditujukan kepada Leader lain', 403);
+            throw new RuntimeException('Pengajuan cuti ini ditujukan kepada Head Divisi lain', 403);
+        }
+        $target = isset($row['leader_user_id']) ? $row['leader_user_id'] : 0;
+        if (!$isPrivileged && !$this->leaders->canDecideRequest($approverUserId, $target, $companyId)) {
+            throw new RuntimeException('Hanya Head Divisi yang dapat menyetujui atau menolak pengajuan cuti', 403);
         }
     }
 

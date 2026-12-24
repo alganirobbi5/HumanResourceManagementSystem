@@ -23,7 +23,7 @@ if (in_array($userRole, array('hr', 'hrd'), true)) {
 }
 $leaders = new LeaveLeaderService();
 if (!$leaders->isLeader($leaderUserId, Auth::companyId())) {
-    Json::error('Hanya SLT yang dapat menyetujui atau menolak izin keluar', 403);
+    Json::error('Hanya Head Divisi yang dapat menyetujui atau menolak izin keluar', 403);
 }
 
 $data = Json::readRequest();

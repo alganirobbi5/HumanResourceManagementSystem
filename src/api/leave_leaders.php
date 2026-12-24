@@ -49,16 +49,16 @@ if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
                 Json::error('id atau user_id wajib diisi', 400);
             }
             $service->removeLeader($target, $companyId, $byUserId);
-            Json::ok('Leader berhasil dihapus');
+            Json::ok('Head Divisi berhasil dihapus');
         }
 
         if ($action === 'update_slt' || $action === 'edit_slt') {
             $leaderId = isset($body['id']) ? (int)$body['id'] : (isset($body['leader_id']) ? (int)$body['leader_id'] : 0);
             if ($leaderId <= 0) {
-                Json::error('id SLT wajib diisi', 422);
+                Json::error('id Head Divisi wajib diisi', 422);
             }
             $updated = $service->updateLeader($leaderId, $body, $companyId);
-            Json::ok('Data SLT berhasil diperbarui', array('data' => $updated));
+            Json::ok('Data Head Divisi berhasil diperbarui', array('data' => $updated));
         }
 
         $targetUserId = isset($body['user_id']) ? (int)$body['user_id'] : 0;
@@ -71,7 +71,7 @@ if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
             // default dari employees.jabatan akan di-resolve di service
             $jabatan = isset($body['position']) ? trim((string)$body['position']) : '';
         }
-        Json::ok('Leader berhasil ditambahkan', array(
+        Json::ok('Head Divisi berhasil ditambahkan', array(
             'data' => $service->addLeader($targetUserId, (int)$hr['id'], $keterangan, $jabatan, $companyId)
         ));
     } catch (InvalidArgumentException $e) {

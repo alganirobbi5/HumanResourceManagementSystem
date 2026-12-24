@@ -90,8 +90,8 @@ $leaderUserId = $leaderService->resolveLeaderUserId($leaderInput, $companyId);
 if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
     Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
 }
-if ($leaderUserId <= 0 || !$leaderService->isLeader($leaderUserId, $companyId)) {
-    Json::error('Leader persetujuan cuti tidak valid', 422);
+if ($leaderUserId <= 0 || !$leaderService->isHeadApprover($leaderUserId, $companyId)) {
+    Json::error('Pemberi persetujuan cuti harus Head Divisi yang terdaftar', 422);
 }
 
 $startDate = isset($data['start_date']) ? trim((string)$data['start_date']) : '';
