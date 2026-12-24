@@ -693,7 +693,7 @@ class AttendanceService
         }
 
         $locationService = new AttendanceLocationService($this->db->getPdo());
-        $checked = $locationService->validate($latitude, $longitude, $gpsAccuracy, $companyId);
+        $checked = $locationService->validate($latitude, $longitude, $gpsAccuracy, $companyId, $employeeId);
         $latitude = $checked['latitude'];
         $longitude = $checked['longitude'];
         $gpsAccuracy = $checked['gps_accuracy'];

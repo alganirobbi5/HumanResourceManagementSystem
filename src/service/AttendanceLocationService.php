@@ -100,20 +100,15 @@ class AttendanceLocationService
     }
 
     /**
-     * Validasi semua titik kantor; mengembalikan lokasi terdekat beserta
-     * jarak dan batas efektif (radius + toleransi akurasi GPS).
+     * Aturan lokasi absen yang berlaku. Dipakai validasi absen dan peta di
+     * aplikasi agar batas yang terlihat selalu sama dengan batas di server.
+     *
+     * mode: location = dikunci ke satu lokasi, company = semua lokasi kantor
+     * perusahaan, free = bebas absen di mana saja.
      */
-    public function validate($latitude, $longitude, $gpsAccuracy = null, $companyId = null, $employeeId = null)
+    public function rule($companyId = null, $employeeId = null)
     {
-        $latitude = $this->coordinate($latitude, 'latitude');
-        $longitude = $this->coordinate($longitude, 'longitude');
-        if ($latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180) {
-            throw new InvalidArgumentException('Koordinat GPS berada di luar rentang yang valid', 422);
-        }
-        if (abs($latitude) < 0.0000001 && abs($longitude) < 0.0000001) {
-            throw new InvalidArgumentException('Koordinat GPS tidak valid (0,0)', 422);
-        }
-
+        $mode = 'company';
         $profileService = new CompanyProfileService($this->pdo);
         $locationRequired = $companyId !== null ? $profileService->isLocationRequired($companyId) : true;
 
@@ -162,8 +157,34 @@ class AttendanceLocationService
             if ($terpilih) {
                 $locations = $terpilih;
                 $locationRequired = true;
+                $mode = 'location';
             }
         }
+        return array(
+            'mode' => $locationRequired ? $mode : 'free',
+            'location_required' => $locationRequired,
+            'locations' => $locations
+        );
+    }
+
+    /**
+     * Validasi semua titik kantor; mengembalikan lokasi terdekat beserta
+     * jarak dan batas efektif (radius + toleransi akurasi GPS).
+     */
+    public function validate($latitude, $longitude, $gpsAccuracy = null, $companyId = null, $employeeId = null)
+    {
+        $latitude = $this->coordinate($latitude, 'latitude');
+        $longitude = $this->coordinate($longitude, 'longitude');
+        if ($latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180) {
+            throw new InvalidArgumentException('Koordinat GPS berada di luar rentang yang valid', 422);
+        }
+        if (abs($latitude) < 0.0000001 && abs($longitude) < 0.0000001) {
+            throw new InvalidArgumentException('Koordinat GPS tidak valid (0,0)', 422);
+        }
+
+        $rule = $this->rule($companyId, $employeeId);
+        $locations = $rule['locations'];
+        $locationRequired = $rule['location_required'];
         $tolerance = $this->accuracy($gpsAccuracy);
         $nearest = null;
         $minDistance = null;

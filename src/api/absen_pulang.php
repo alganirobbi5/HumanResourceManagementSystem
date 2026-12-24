@@ -84,7 +84,8 @@ try {
         isset($data['latitude']) ? $data['latitude'] : null,
         isset($data['longitude']) ? $data['longitude'] : null,
         isset($data['gps_accuracy']) ? $data['gps_accuracy'] : null,
-        $companyId
+        $companyId,
+        $employee_id
     );
 } catch (InvalidArgumentException $e) {
     Json::error($e->getMessage(), (int)$e->getCode() === 400 ? 400 : 422);
