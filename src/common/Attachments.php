@@ -33,7 +33,7 @@ class HrisAttachments
             return;
         }
         if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
-            throw new InvalidArgumentException('Ukuran file melebihi batas server', 422);
+            throw new InvalidArgumentException('Ukuran file melebihi batas server (maksimal ' . ini_get('upload_max_filesize') . ')', 422);
         }
         if ($error !== UPLOAD_ERR_OK) {
             throw new InvalidArgumentException('Gagal mengunggah lampiran', 422);

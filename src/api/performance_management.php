@@ -591,13 +591,18 @@ function perfResolveFiles(array $body)
         if (perfIsVideoUpload($name, $mime)) {
             throw new InvalidArgumentException('Lampiran video tidak diperbolehkan', 422);
         }
-        $bytes = @file_get_contents($upload['tmp']);
-        if ($bytes === false) {
-            continue;
-        }
-        $stored = perfStoreFileBytes($name, $bytes);
-        if ($mime !== '' && empty($stored['mime'])) $stored['mime'] = $mime;
-        $files[] = $stored;
+        // Dipindahkan langsung agar file besar tidak memenuhi memori PHP.
+        $stored = UploadStorage::storeUploadedFile(array(
+            'name' => $name !== '' ? $name : 'lampiran',
+            'tmp_name' => $upload['tmp'],
+            'error' => UPLOAD_ERR_OK,
+            'type' => $mime,
+        ), 'performance', 100 * 1024 * 1024);
+        $files[] = array(
+            'name' => $stored['name'],
+            'path' => $stored['path'],
+            'mime' => $stored['mime'],
+        );
     }
     if (!$files) {
         $single = perfResolveFile($body);
@@ -690,6 +695,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // PHP mengosongkan $_POST dan $_FILES bila isi permintaan melebihi post_max_size.
+    $contentType = isset($_SERVER['CONTENT_TYPE']) ? strtolower((string)$_SERVER['CONTENT_TYPE']) : '';
+    $contentLength = isset($_SERVER['CONTENT_LENGTH']) ? (int)$_SERVER['CONTENT_LENGTH'] : 0;
+    if ($contentLength > 0 && !$_POST && !$_FILES && strpos($contentType, 'multipart/form-data') === 0) {
+        Json::error('Total ukuran lampiran melebihi batas server (maksimal ' . ini_get('post_max_size') . ')', 413);
+    }
     $body = Json::readRequest();
     $action = isset($body['action']) ? strtolower(trim((string)$body['action'])) : '';
 
