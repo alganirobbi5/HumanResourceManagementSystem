@@ -10,14 +10,31 @@ if (isset($_SERVER['REQUEST_METHOD']) && strtoupper((string)$_SERVER['REQUEST_ME
 }
 
 require_once __DIR__ . '/../common/DBConnection.php';
+require_once __DIR__ . '/../common/Auth.php';
+require_once __DIR__ . '/../common/Json.php';
+require_once __DIR__ . '/../service/LampiranAksesService.php';
 
-$path = isset($_GET['path']) ? trim((string)$_GET['path']) : '';
-$path = str_replace('\\', '/', $path);
-$path = preg_replace('#^/+#', '', $path);
-if ($path === '' || strpos($path, '..') !== false
-    || (strpos($path, 'uploads/') !== 0 && strpos($path, 'storage/') !== 0)) {
+$path = LampiranAksesService::bersihkanPath(isset($_GET['path']) ? $_GET['path'] : '');
+if ($path === null) {
     http_response_code(404);
     exit;
+}
+
+// Buka hanya untuk file publik, tautan sementara yang sah, atau akun yang berhak.
+$akses = new LampiranAksesService();
+$publik = $akses->publik($path);
+if (!$publik && !$akses->tautanSah(
+    $path,
+    isset($_GET['exp']) ? $_GET['exp'] : 0,
+    isset($_GET['sig']) ? $_GET['sig'] : ''
+)) {
+    Auth::requireApi();
+    if (!$akses->boleh($path)) {
+        Json::error('Anda tidak memiliki akses ke lampiran ini', 403);
+    }
+}
+if (session_status() === PHP_SESSION_ACTIVE) {
+    session_write_close();
 }
 
 $root = realpath(dirname(__DIR__, 2));
@@ -92,8 +109,7 @@ http_response_code($status);
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . (string)$length);
 header('X-Content-Type-Options: nosniff');
-$sensitive = preg_match('#^(?:uploads|storage)/(absensi|slip_gaji|medical_claims?|tiket_hr|profil)(/|$)#i', $path) === 1;
-header('Cache-Control: ' . ($sensitive ? 'private, no-store, max-age=0' : 'public, max-age=3600'));
+header('Cache-Control: ' . ($publik ? 'public, max-age=3600' : 'private, no-store, max-age=0'));
 header('Accept-Ranges: bytes');
 if ($status === 206) {
     header('Content-Range: bytes ' . $start . '-' . $end . '/' . $size);

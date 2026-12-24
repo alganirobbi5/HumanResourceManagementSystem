@@ -15,3 +15,9 @@
         Header set Access-Control-Allow-Origin "*"
     </FilesMatch>
 </IfModule>
+
+# Lampiran hanya boleh dibuka lewat src/api/lampiran_file.php yang memeriksa
+# hak akses. Foto profil dan logo perusahaan tetap dapat dibuka langsung.
+<IfModule mod_alias.c>
+    RedirectMatch 403 "(?i)/(storage|uploads)/(?!profil/|perusahaan/)[^/]+/."
+</IfModule>
