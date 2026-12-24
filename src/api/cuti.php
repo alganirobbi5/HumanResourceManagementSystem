@@ -46,7 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
     if ($scope === 'all' || $scope === 'hr') {
         if (!$isPrivileged) {
-            $scope = 'personal';
+            $scope = $isLeader ? 'leader' : 'personal';
         } else {
             Json::ok('OK', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
         }
@@ -88,10 +88,10 @@ foreach (array('leader_user_id', 'leader_id', 'slt_id', 'approver_id') as $leade
 $leaderService = new LeaveLeaderService();
 $leaderUserId = $leaderService->resolveLeaderUserId($leaderInput, $companyId);
 if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
-    Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
+    Json::error('Tidak dapat memilih diri sendiri sebagai pemberi persetujuan', 422);
 }
-if ($leaderUserId <= 0 || !$leaderService->isHeadApprover($leaderUserId, $companyId)) {
-    Json::error('Pemberi persetujuan cuti harus Head Divisi yang terdaftar', 422);
+if ($leaderUserId <= 0 || !$leaderService->isApproverFor($leaderUserId, $pemohonEmployeeId, $companyId)) {
+    Json::error('Pemberi persetujuan yang dipilih bukan Head/Atasan Divisi Anda. Muat ulang lalu pilih kembali', 422);
 }
 
 $startDate = isset($data['start_date']) ? trim((string)$data['start_date']) : '';

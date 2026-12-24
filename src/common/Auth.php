@@ -451,7 +451,7 @@ class Auth
         return in_array(strtolower(trim((string)$u['role'])), array('hr', 'hrd', 'admin'), true);
     }
 
-    /** Terdaftar sebagai Leader/SLT atau berhak HR/Admin. */
+    /** Didaftarkan HR sebagai pemberi persetujuan atau berhak HR/Admin. */
     public static function isSlt()
     {
         $u = self::identify();
@@ -463,7 +463,7 @@ class Auth
         }
         try {
             $leaders = new LeaveLeaderService();
-            return $leaders->isLeader((int)$u['id'], self::companyId());
+            return $leaders->isRegisteredLeader((int)$u['id'], self::companyId());
         } catch (Exception $e) {
             return false;
         }

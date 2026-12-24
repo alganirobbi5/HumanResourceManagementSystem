@@ -47,7 +47,7 @@ if ($method === 'GET') {
 
     if ($scope === 'all' || $scope === 'hr') {
         if (!$isPrivileged) {
-            $scope = 'personal';
+            $scope = $isLeader ? 'leader' : 'personal';
         } else {
             Json::ok('OK', array('data' => $service->listAll($status, $tanggal, $companyId, $filters)));
         }
@@ -87,7 +87,7 @@ if ($method === 'POST') {
     $leaderUserId = $leaders->resolveLeaderUserId($leaderInput, $companyId);
     $data['leader_user_id'] = $leaderUserId;
     if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
-        Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
+        Json::error('Tidak dapat memilih diri sendiri sebagai pemberi persetujuan', 422);
     }
     $kategoriInput = isset($data['kategori']) ? trim((string)$data['kategori'])
         : (isset($data['category']) ? trim((string)$data['category']) : '');

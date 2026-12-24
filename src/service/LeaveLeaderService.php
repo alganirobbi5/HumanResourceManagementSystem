@@ -4,9 +4,9 @@ require_once __DIR__ . '/../common/DBConnection.php';
 
 class LeaveLeaderService
 {
-    const NOT_LEADER_MESSAGE = 'Hanya user yang terdaftar sebagai Leader persetujuan cuti yang dapat menyetujui atau menolak pengajuan.';
-    const NOT_HEAD_MESSAGE = 'Karyawan belum ditetapkan sebagai Head Divisi pada Struktur Company';
-    const PENDING_REQUESTS_MESSAGE = 'Leader masih memiliki pengajuan menunggu persetujuan';
+    const NOT_LEADER_MESSAGE = 'Hanya Head/Atasan Divisi yang dapat menyetujui atau menolak pengajuan.';
+    const NOT_HEAD_MESSAGE = 'Karyawan belum ditetapkan sebagai Head/Atasan Divisi pada Struktur Company';
+    const PENDING_REQUESTS_MESSAGE = 'Head/Atasan Divisi masih memiliki pengajuan menunggu persetujuan';
 
     private $pdo;
 
@@ -123,7 +123,7 @@ class LeaveLeaderService
 
     private function employeeJabatanExpr($empAlias = 'e', $desigAlias = 'dg', $leaderAlias = 'll', $userAlias = 'u')
     {
-        // Ekspresi identik untuk Daftar SLT HR, Tabel SLT, dan Pilih SLT.
+        // Ekspresi identik untuk daftar, tabel, dan pilihan Head/Atasan Divisi.
         $leader = $leaderAlias !== null ? $leaderAlias : 'll';
         $parts = array();
         if ($this->hasColumn('leave_leaders', 'jabatan')) {
@@ -152,7 +152,7 @@ class LeaveLeaderService
         }
         $jabatanExpr = $this->employeeJabatanExpr('e', ($hasDesig && $hasDesigId) ? 'dg' : null, 'll');
         $hasHead = $this->hasColumn('divisions', 'head_employee_id');
-        $sql = 'SELECT ll.id, ll.user_id, ll.employee_id, u.username,
+        $sql = 'SELECT ll.id, ll.user_id, COALESCE(u.employee_id, ll.employee_id) AS employee_id, u.username, u.is_active,
                        CONCAT_WS(" ", e.first_name, e.last_name) AS nama_lengkap,
                        e.position_name, ' . $designationSelect . ',
                        d.name AS department_name, dv.name AS division_name,
@@ -201,6 +201,7 @@ class LeaveLeaderService
                 'name' => $fullName,
                 'nama' => $fullName,
                 'user_name' => isset($row['username']) ? (string)$row['username'] : '',
+                'is_active' => !isset($row['is_active']) || (int)$row['is_active'] === 1,
                 'is_slt' => !$isHead,
                 'is_head_divisi' => $isHead,
                 'position_name' => isset($row['position_name']) ? (string)$row['position_name'] : '',
@@ -212,7 +213,113 @@ class LeaveLeaderService
                 'created_at' => isset($row['created_at']) ? (string)$row['created_at'] : ''
             );
         }
+        // Ketua divisi dari Struktur Company otomatis menjadi pemberi persetujuan.
+        foreach ($this->listEligibleUsers($companyId) as $head) {
+            $nama = trim((string)$head['nama_lengkap']) !== '' ? trim((string)$head['nama_lengkap']) : (string)$head['username'];
+            $result[] = array(
+                'id' => 0,
+                'leave_leader_id' => 0,
+                'employee_id' => (int)$head['employee_id'],
+                'user_id' => (int)$head['user_id'],
+                'full_name' => $nama,
+                'name' => $nama,
+                'nama' => $nama,
+                'user_name' => (string)$head['username'],
+                'is_active' => true,
+                'is_slt' => false,
+                'is_head_divisi' => true,
+                'position_name' => '',
+                'division_name' => (string)$head['division_name'],
+                'department_name' => '',
+                'jabatan' => (string)$head['jabatan'],
+                'position' => (string)$head['jabatan'],
+                'keterangan' => '',
+                'created_at' => ''
+            );
+        }
         return $result;
+    }
+
+    /** Ekspresi SQL "karyawan ini ketua divisi"; aman bila kolom belum ada. */
+    public static function headExistsSql(PDO $pdo, $employeeAlias = 'e')
+    {
+        try {
+            $col = $pdo->query("SHOW COLUMNS FROM divisions LIKE 'head_employee_id'");
+            if ($col && $col->fetch()) {
+                return 'EXISTS (SELECT 1 FROM divisions hdv WHERE hdv.head_employee_id = ' . $employeeAlias . '.id)';
+            }
+        } catch (PDOException $e) {
+        }
+        return '0';
+    }
+
+    /** Divisi karyawan: mengikuti departemennya, lalu divisi di data karyawan. */
+    private function employeeDivisionId($employeeId)
+    {
+        $deptDivision = $this->hasColumn('departments', 'division_id') ? 'NULLIF(d.division_id, 0), ' : '';
+        $stmt = $this->pdo->prepare(
+            'SELECT COALESCE(' . $deptDivision . 'NULLIF(e.division_id, 0), 0)
+             FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+             WHERE e.id = ? LIMIT 1'
+        );
+        $stmt->execute(array((int)$employeeId));
+        return (int)$stmt->fetchColumn();
+    }
+
+    private function divisionHeadEmployeeId($divisionId)
+    {
+        if ((int)$divisionId <= 0 || !$this->hasColumn('divisions', 'head_employee_id')) {
+            return 0;
+        }
+        $stmt = $this->pdo->prepare('SELECT head_employee_id FROM divisions WHERE id = ? LIMIT 1');
+        $stmt->execute(array((int)$divisionId));
+        return (int)$stmt->fetchColumn();
+    }
+
+    /** Head aktif dari divisi karyawan itu sendiri; kosong bila ia sendiri ketuanya. */
+    public function ownDivisionHeads($employeeId, $companyId = null)
+    {
+        $headId = $this->divisionHeadEmployeeId($this->employeeDivisionId($employeeId));
+        if ($headId <= 0 || $headId === (int)$employeeId) {
+            return array();
+        }
+        return $this->activeHeads($companyId, function ($row) use ($headId) {
+            return (int)$row['employee_id'] === $headId;
+        });
+    }
+
+    /**
+     * Pilihan pemberi persetujuan milik pemohon: hanya head divisinya sendiri.
+     * Ketua divisi dan karyawan tanpa divisi tidak punya head sendiri, sehingga
+     * memilih dari head divisi lain agar tetap bisa mengajukan.
+     */
+    public function approversForEmployee($employeeId, $companyId = null)
+    {
+        $employeeId = (int)$employeeId;
+        $divisionId = $employeeId > 0 ? $this->employeeDivisionId($employeeId) : 0;
+        if ($divisionId > 0 && $this->divisionHeadEmployeeId($divisionId) !== $employeeId) {
+            return $this->ownDivisionHeads($employeeId, $companyId);
+        }
+        return $this->activeHeads($companyId, function ($row) use ($employeeId) {
+            return $employeeId <= 0 || (int)$row['employee_id'] !== $employeeId;
+        });
+    }
+
+    private function activeHeads($companyId, $filter)
+    {
+        return array_values(array_filter($this->listLeaders($companyId), function ($row) use ($filter) {
+            return $row['is_head_divisi'] && $row['is_active'] && $filter($row);
+        }));
+    }
+
+    public function isApproverFor($userId, $employeeId, $companyId = null)
+    {
+        foreach ($this->approversForEmployee($employeeId, $companyId) as $row) {
+            if ((int)$row['user_id'] === (int)$userId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -559,7 +666,41 @@ class LeaveLeaderService
         }
     }
 
+    /**
+     * Akses menu persetujuan: terdaftar, menjabat ketua divisi, atau masih punya
+     * pengajuan yang ditujukan kepadanya (mis. ketua lama yang baru diganti).
+     */
     public function isLeader($userId, $companyId = null)
+    {
+        return $this->isRegisteredLeader($userId, $companyId)
+            || $this->isDivisionHead($userId, $companyId)
+            || $this->hasAssignedPending($userId);
+    }
+
+    private function hasAssignedPending($userId)
+    {
+        if (!$userId) {
+            return false;
+        }
+        foreach (array('leaves', 'leave_requests', 'izin_keluar') as $table) {
+            try {
+                $stmt = $this->pdo->prepare(
+                    'SELECT 1 FROM ' . $table . ' WHERE leader_user_id = ?
+                     AND CAST(status AS CHAR) IN ("1", "pending") LIMIT 1'
+                );
+                $stmt->execute(array((int)$userId));
+                if ($stmt->fetchColumn()) {
+                    return true;
+                }
+            } catch (PDOException $e) {
+                continue;
+            }
+        }
+        return false;
+    }
+
+    /** Hanya yang didaftarkan HR; dipakai untuk akses data se-perusahaan. */
+    public function isRegisteredLeader($userId, $companyId = null)
     {
         if (!$userId) {
             return false;
@@ -582,40 +723,38 @@ class LeaveLeaderService
     }
 
     /** Akun terhubung ke karyawan yang tercatat sebagai Ketua/Head Divisi. */
-    private function isDivisionHead($userId)
+    public function isDivisionHead($userId, $companyId = null)
     {
         if (!$userId) {
             return false;
         }
         try {
-            $stmt = $this->pdo->prepare(
-                'SELECT 1 FROM users u
+            $sql = 'SELECT 1 FROM users u
                  INNER JOIN divisions dv ON dv.head_employee_id = u.employee_id
-                 WHERE u.id = ? LIMIT 1'
-            );
-            $stmt->execute(array((int)$userId));
+                 WHERE u.id = ? AND u.is_active = 1';
+            $params = array((int)$userId);
+            if ($companyId !== null) {
+                $sql .= ' AND u.company_id = ?';
+                $params[] = (int)$companyId;
+            }
+            $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
+            $stmt->execute($params);
             return (bool)$stmt->fetchColumn();
         } catch (PDOException $e) {
             return false;
         }
     }
 
-    /** Pemberi persetujuan cuti/izin yang sah: terdaftar DAN menjabat Head Divisi. */
-    public function isHeadApprover($userId, $companyId = null)
-    {
-        return $this->isLeader($userId, $companyId) && $this->isDivisionHead($userId);
-    }
-
     /**
      * Pengajuan yang sudah terlanjur ditujukan kepada seorang leader tetap boleh
-     * diputuskan olehnya agar tidak menggantung; selain itu wajib Head Divisi.
+     * diputuskan olehnya agar tidak menggantung; selain itu wajib head pemohon.
      */
-    public function canDecideRequest($userId, $targetLeaderUserId, $companyId = null)
+    public function canDecideRequest($userId, $targetLeaderUserId, $employeeId, $companyId = null)
     {
         if ((int)$targetLeaderUserId > 0) {
             return (int)$targetLeaderUserId === (int)$userId && $this->isLeader($userId, $companyId);
         }
-        return $this->isHeadApprover($userId, $companyId);
+        return $this->isApproverFor($userId, $employeeId, $companyId);
     }
 
     public function leaderName($userId, $companyId = null)
@@ -640,6 +779,9 @@ class LeaveLeaderService
         if ($id <= 0) {
             return 0;
         }
+        if ($this->isDivisionHead($id, $companyId)) {
+            return $id;
+        }
         $sql = 'SELECT ll.user_id
                 FROM leave_leaders ll
                 LEFT JOIN users u ON u.id = ll.user_id
@@ -656,14 +798,23 @@ class LeaveLeaderService
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
         $userId = $stmt->fetchColumn();
-        return $userId ? (int)$userId : 0;
+        if ($userId) {
+            return (int)$userId;
+        }
+        // Klien lama bisa mengirim employee_id ketua divisi.
+        foreach ($this->activeHeads($companyId, function ($row) use ($id) {
+            return (int)$row['employee_id'] === $id;
+        }) as $row) {
+            return (int)$row['user_id'];
+        }
+        return 0;
     }
 
     public function updateLeader($leaderId, array $data, $companyId = null)
     {
         $leaderId = (int)$leaderId;
         if ($leaderId <= 0) {
-            throw new InvalidArgumentException('id Head Divisi wajib diisi', 422);
+            throw new InvalidArgumentException('id Head/Atasan Divisi wajib diisi', 422);
         }
         $findSql = 'SELECT ll.id, ll.user_id, ll.employee_id, COALESCE(ll.company_id, u.company_id) AS company_id
                     FROM leave_leaders ll
@@ -678,7 +829,7 @@ class LeaveLeaderService
         $stmt->execute($findParams);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$row) {
-            throw new InvalidArgumentException('Data Head Divisi tidak ditemukan', 404);
+            throw new InvalidArgumentException('Data Head/Atasan Divisi tidak ditemukan', 404);
         }
 
         $targetUserId = (int)$row['user_id'];
@@ -702,7 +853,7 @@ class LeaveLeaderService
         $userStmt->execute($userParams);
         $user = $userStmt->fetch(PDO::FETCH_ASSOC);
         if (!$user) {
-            throw new InvalidArgumentException('User Head Divisi tidak ditemukan atau tidak aktif', 422);
+            throw new InvalidArgumentException('User Head/Atasan Divisi tidak ditemukan atau tidak aktif', 422);
         }
         if ($targetUserId !== (int)$row['user_id'] && !$this->isDivisionHead($targetUserId)) {
             throw new InvalidArgumentException(self::NOT_HEAD_MESSAGE, 422);

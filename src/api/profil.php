@@ -174,7 +174,7 @@ if (!$isHr) {
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
                                   e.status, u.avatar,
                                   d.name AS department_name, dv.name AS division_name, dg.title AS designation_name,
-                                  CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
+                                  CASE WHEN " . LeaveLeaderService::headExistsSql($pdo) . " THEN 1 ELSE 0 END AS is_leader
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id
@@ -229,7 +229,7 @@ if ($isHr && $employee_id_from_client) {
                                   e.bank_name, e.bank_account, e.emergency_contact_name, e.emergency_contact_phone,
                                   e.status, u.avatar,
                                   d.name AS department_name, dv.name AS division_name, dg.title AS designation_name,
-                                  CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
+                                  CASE WHEN " . LeaveLeaderService::headExistsSql($pdo) . " THEN 1 ELSE 0 END AS is_leader
                            FROM users u
                            JOIN employees e ON e.id = u.employee_id
                            LEFT JOIN departments d ON d.id = e.department_id

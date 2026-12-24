@@ -25,7 +25,7 @@ if (in_array($scope, array('', 'me', 'mine', 'self', 'personal', 'pribadi'), tru
 $mineFlag = isset($_GET['mine']) ? strtolower(trim((string)$_GET['mine'])) : '';
 $forceSelf = $scope === 'personal' || in_array($mineFlag, array('1', 'true', 'yes'), true);
 $isPrivileged = $isHr || Auth::isSlt() || Auth::isSuperAdmin();
-if (($scope === 'all' || $scope === 'hr') && !$isPrivileged) {
+if (($scope === 'all' || $scope === 'hr') && !$isPrivileged && !$isLeader) {
     $scope = 'personal';
     $forceSelf = true;
 }

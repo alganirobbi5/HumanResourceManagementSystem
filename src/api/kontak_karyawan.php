@@ -30,7 +30,7 @@ try {
                    COALESCE(NULLIF(ll.jabatan, ""), NULLIF(e.jabatan, ""), NULLIF(e.position, ""), "") AS jabatan,
                    e.mobile_no AS phone, e.email,
                    dv.name AS division_name, d.name AS department_name,
-                   CASE WHEN ll.id IS NOT NULL THEN 1 ELSE 0 END AS is_leader
+                   CASE WHEN ' . LeaveLeaderService::headExistsSql($pdo) . ' THEN 1 ELSE 0 END AS is_leader
             FROM employees e
             LEFT JOIN users u ON u.employee_id = e.id
             LEFT JOIN divisions dv ON dv.id = e.division_id

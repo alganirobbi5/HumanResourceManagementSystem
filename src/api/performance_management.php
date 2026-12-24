@@ -24,7 +24,7 @@ try {
     $companyKeyValue = $companyId !== null ? (int)$companyId : 0;
     $userId = (int)Auth::userId();
     $employeeId = Auth::employeeId();
-    $isHr = Auth::canApprove() || Auth::isSuperAdmin();
+    $isHr = Auth::isHr() || Auth::isSuperAdmin();
     $pdo = DBConnection::pdo();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 } catch (Throwable $e) {
@@ -696,8 +696,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         perfEnsureSchema($pdo);
         if ($action === 'create') {
-            if (!$userId || !Auth::isLeaveLeader()) {
-                Json::error('Hanya SLT/Leader yang dapat mengajukan performance', 403);
+            if (!$userId || $isHr) {
+                Json::error('HR tidak dapat mengajukan performance', 403);
             }
             $targetEmployeeId = $isHr && isset($body['employee_id']) && (int)$body['employee_id'] > 0
                 ? (int)$body['employee_id']
@@ -763,7 +763,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $atasanId = isset($body['atasan_tujuan_id']) ? (int)$body['atasan_tujuan_id'] : 0;
             if ($atasanId <= 0) {
-                throw new InvalidArgumentException('Atasan/SLT tujuan wajib dipilih', 422);
+                throw new InvalidArgumentException('Head/Atasan Divisi tujuan wajib dipilih', 422);
             }
             $atasanOk = perfUserInCompany($pdo, $atasanId, $companyKeyValue);
             if (!$atasanOk && $companyKeyValue > 0) {
@@ -771,6 +771,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             if (!$atasanOk) {
                 throw new InvalidArgumentException('atasan_tujuan_id tidak ditemukan pada perusahaan ini', 422);
+            }
+            if (!(new LeaveLeaderService())->isApproverFor($atasanId, $targetEmployeeId, $companyId)) {
+                throw new InvalidArgumentException('Tujuan yang dipilih bukan Head/Atasan Divisi Anda. Muat ulang lalu pilih kembali', 422);
             }
             $periodValue = trim((string)(isset($_POST['period_label']) ? $_POST['period_label'] : (isset($body['period_label']) ? $body['period_label'] : (isset($_POST['period']) ? $_POST['period'] : (isset($body['period']) ? $body['period'] : (isset($_POST['periode']) ? $_POST['periode'] : (isset($body['periode']) ? $body['periode'] : '')))))));
             $judul = trim((string)(isset($_POST['judul']) ? $_POST['judul'] : (isset($body['judul']) ? $body['judul'] : (isset($_POST['title']) ? $_POST['title'] : (isset($body['title']) ? $body['title'] : '')))));
@@ -836,7 +839,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 Json::error('Pengajuan performance tidak ditemukan', 404);
             }
             if ((int)$row['atasan_tujuan_id'] !== $userId) {
-                Json::error('Hanya SLT tujuan yang dapat memilih karyawan', 403);
+                Json::error('Hanya Head/Atasan Divisi tujuan yang dapat memilih karyawan', 403);
             }
             if (!perfEmployeeInCompany($pdo, $targetEmployeeId, $companyKeyValue)) {
                 throw new InvalidArgumentException('Karyawan tujuan tidak ditemukan pada perusahaan ini', 422);

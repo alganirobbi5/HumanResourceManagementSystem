@@ -40,7 +40,7 @@ function loginAccessFlags($pdo, $userId, $role, $companyId)
     if (!$isSlt && (int)$userId > 0) {
         try {
             $leaders = new LeaveLeaderService($pdo);
-            $isSlt = $leaders->isLeader((int)$userId, $companyId);
+            $isSlt = $leaders->isRegisteredLeader((int)$userId, $companyId);
         } catch (Exception $e) {
             $isSlt = false;
         }
@@ -423,7 +423,11 @@ if (!empty($data->username) && !empty($data->password)) {
                 $displayName = $user['username'];
             }
             $accessFlags = loginAccessFlags($pdo, (int)$user['id'], $user['role'], $companyId);
-            $jabatanAsli = loginJabatan($user, $accessFlags['is_slt'], $user['role']);
+            $jabatanAsli = loginJabatan(
+                $user,
+                $accessFlags['is_slt'] || (new LeaveLeaderService())->isDivisionHead((int)$user['id'], $companyId),
+                $user['role']
+            );
 
             $_SESSION = array();
             $_SESSION['user_id'] = (int)$user['id'];

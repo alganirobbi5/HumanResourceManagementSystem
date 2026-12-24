@@ -42,7 +42,7 @@ if ($forceSelf) {
 
 if ($scope === 'all' || $scope === 'hr') {
     if (!$isPrivileged) {
-        $scope = 'personal';
+        $scope = $isLeader ? 'leader' : 'personal';
     } else {
         Json::ok('Riwayat cuti seluruh karyawan', $service->listLeavesPaged('all', null, $companyId, $filters, $page, $limit, $isHr));
     }

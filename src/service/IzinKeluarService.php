@@ -122,10 +122,10 @@ class IzinKeluarService
             $leaderUserId = isset($input['leader_user_id']) ? (int)$input['leader_user_id'] : 0;
          }
         if ($currentUserId !== null && $leaderUserId === (int)$currentUserId) {
-            throw new InvalidArgumentException('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
+            throw new InvalidArgumentException('Tidak dapat memilih diri sendiri sebagai pemberi persetujuan', 422);
          }
-        if ($leaderUserId <= 0 || !$this->leaders->isHeadApprover($leaderUserId, $companyId)) {
-            throw new InvalidArgumentException('Pemberi persetujuan izin keluar harus Head Divisi yang terdaftar', 422);
+        if ($leaderUserId <= 0 || !$this->leaders->isApproverFor($leaderUserId, $employeeId, $companyId)) {
+            throw new InvalidArgumentException('Pemberi persetujuan yang dipilih bukan Head/Atasan Divisi Anda. Muat ulang lalu pilih kembali', 422);
          }
 
         $tanggal = isset($input['tanggal']) ? trim((string)$input['tanggal']) : '';
@@ -317,11 +317,11 @@ class IzinKeluarService
             throw new RuntimeException('Akun HR hanya dapat melihat riwayat cuti dan izin, tidak memiliki akses menyetujui atau membalas pengajuan', 403);
          }
         if (!$this->leaders->isLeader($leaderUserId, $companyId)) {
-            throw new RuntimeException('Hanya Head Divisi yang dapat menyetujui atau menolak izin keluar', 403);
+            throw new RuntimeException('Hanya Head/Atasan Divisi yang dapat menyetujui atau menolak izin keluar', 403);
          }
         $this->pdo->beginTransaction();
         try {
-            $selectSql = 'SELECT id, status, leader_user_id FROM izin_keluar WHERE id = ?';
+            $selectSql = 'SELECT id, employee_id, status, leader_user_id FROM izin_keluar WHERE id = ?';
             $selectParams = array((int)$id);
             if ($companyId !== null) {
                 $selectSql .= ' AND company_id = ?';
@@ -340,11 +340,11 @@ class IzinKeluarService
              }
             if (!empty($row['leader_user_id']) && (int)$row['leader_user_id'] !== $leaderUserId) {
                 $this->pdo->rollBack();
-                throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada Head Divisi lain', 403);
+                throw new RuntimeException('Pengajuan izin keluar ini ditujukan kepada Head/Atasan Divisi lain', 403);
              }
-            if (!$this->leaders->canDecideRequest($leaderUserId, $row['leader_user_id'], $companyId)) {
+            if (!$this->leaders->canDecideRequest($leaderUserId, $row['leader_user_id'], $row['employee_id'], $companyId)) {
                 $this->pdo->rollBack();
-                throw new RuntimeException('Hanya Head Divisi yang dapat menyetujui atau menolak izin keluar', 403);
+                throw new RuntimeException('Hanya Head/Atasan Divisi yang dapat menyetujui atau menolak izin keluar', 403);
              }
 
             $leaderName = $this->leaders->leaderName($leaderUserId, $companyId);

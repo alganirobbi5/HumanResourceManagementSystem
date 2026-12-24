@@ -657,7 +657,7 @@ class CompanyMasterService
                 $stmt = $this->pdo->prepare($sql . ' LIMIT 1');
                 $stmt->execute($params);
                 if ($stmt->fetch()) {
-                    throw new RuntimeException('Jabatan masih digunakan oleh role SLT', 409);
+                    throw new RuntimeException('Jabatan masih digunakan oleh Head/Atasan Divisi', 409);
                 }
             }
         }

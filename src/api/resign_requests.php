@@ -4,7 +4,7 @@
  * Pengajuan resign karyawan.
  *
  * - Karyawan mengirim pengajuan (alasan + periode resign + lampiran surat).
- * - Leader/SLT menyetujui atau menolak lebih dulu.
+ * - Head/Atasan Divisi karyawan menyetujui atau menolak lebih dulu.
  * - Setelah disetujui leader, pengajuan masuk ke HR untuk diproses final.
  * - HR juga bisa membuat data resign langsung untuk karyawan lama.
  * - Saat disetujui: akun dinonaktifkan, data karyawan tetap tersimpan, dan
@@ -48,8 +48,9 @@ $db = new DBConnection();
 $pdo = $db->getPdo();
 $companyId = Auth::companyId();
 $isHr = Auth::isHr() || Auth::isSuperAdmin();
-$isApprover = Auth::isSlt();
 $userId = (int)$user['id'];
+$leaderService = new LeaveLeaderService();
+$isApprover = $isHr || $leaderService->isLeader($userId, $companyId);
 $ownEmployeeId = isset($user['employee_id']) && $user['employee_id'] !== null
     ? (int)$user['employee_id'] : 0;
 
@@ -232,6 +233,25 @@ function resignDateValid($value)
         && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
 }
 
+/**
+ * Tahap pertama resign hanya untuk head divisi karyawan. Pengajuan lama milik
+ * karyawan tanpa head tetap dapat diproses pemberi persetujuan terdaftar.
+ */
+function resignCanReview($leaderService, array $row, $userId, $companyId)
+{
+    $heads = $leaderService->ownDivisionHeads((int)$row['employee_id'], $companyId);
+    if (!$heads) {
+        return strtolower((string)$row['status']) === 'pending_leader'
+            && $leaderService->isRegisteredLeader($userId, $companyId);
+    }
+    foreach ($heads as $head) {
+        if ((int)$head['user_id'] === (int)$userId) {
+            return true;
+        }
+    }
+    return false;
+}
+
 $selectSql = 'SELECT rr.*, e.first_name, e.last_name, e.nik, u.username,
                      d.name AS department_name
               FROM resign_requests rr
@@ -243,6 +263,7 @@ if ($method === 'GET') {
     $params = array();
     $sql = $selectSql;
     $scope = isset($_GET['scope']) ? strtolower(trim((string)$_GET['scope'])) : '';
+    $saringUntukHead = false;
     if ($scope === 'me') {
         // Halaman self-service (termasuk HR) hanya menampilkan pengajuan sendiri.
         if ($ownEmployeeId <= 0) {
@@ -262,7 +283,8 @@ if ($method === 'GET') {
             $params[] = $status;
         }
     } elseif ($isApprover) {
-        // Leader/SLT melihat pengajuan perusahaan untuk tahap persetujuannya.
+        // Disaring lagi di bawah: hanya karyawan divisinya, yang ia proses, atau miliknya.
+        $saringUntukHead = true;
         $sql .= ' WHERE 1 = 1';
         if ($companyId !== null) {
             $sql .= ' AND (rr.company_id = ? OR rr.company_id IS NULL)';
@@ -282,6 +304,13 @@ if ($method === 'GET') {
     }
     $sql .= ' ORDER BY rr.id DESC';
     $rows = $db->selectAll($sql, $params);
+    if ($saringUntukHead) {
+        $rows = array_values(array_filter($rows, function ($row) use ($leaderService, $userId, $companyId, $ownEmployeeId) {
+            return (int)$row['employee_id'] === $ownEmployeeId
+                || (int)$row['leader_id'] === $userId
+                || resignCanReview($leaderService, $row, $userId, $companyId);
+        }));
+    }
     $pending = 0;
     foreach ($rows as $row) {
         if (strtolower((string)$row['status']) === 'pending') {
@@ -377,12 +406,8 @@ if ($action === 'create') {
         $reviewedAt = date('Y-m-d H:i:s');
         $reviewNote = 'Data resign dimasukkan HR';
     } else {
-        $adaLeader = false;
-        try {
-            $adaLeader = (bool)$db->selectOne('SELECT id FROM leave_leaders LIMIT 1');
-        } catch (PDOException $e) {
-        }
-        $status = $adaLeader ? 'pending_leader' : 'pending';
+        // Tanpa head divisi (atau pemohon adalah ketuanya) langsung ke HR.
+        $status = $leaderService->ownDivisionHeads($targetEmployeeId, $companyId) ? 'pending_leader' : 'pending';
         $pending = $db->selectOne(
             'SELECT id FROM resign_requests
              WHERE employee_id = ? AND status IN ("pending_leader", "pending") LIMIT 1',
@@ -460,7 +485,7 @@ if ($action === 'cancel') {
 
 if ($action === 'leader_review') {
     if (!$isApprover) {
-        Json::error('Hanya Leader/SLT yang dapat memproses pengajuan resign', 403);
+        Json::error('Hanya Head/Atasan Divisi yang dapat memproses pengajuan resign', 403);
     }
     $id = isset($data['id']) ? (int)$data['id'] : 0;
     if ($id <= 0) {
@@ -487,8 +512,11 @@ if ($action === 'leader_review') {
         && (int)$row['company_id'] !== (int)$companyId) {
         Json::error('Pengajuan resign bukan milik perusahaan Anda', 403);
     }
+    if (!$isHr && !resignCanReview($leaderService, $row, $userId, $companyId)) {
+        Json::error('Pengajuan resign ini milik karyawan divisi lain', 403);
+    }
     if (strtolower((string)$row['status']) !== 'pending_leader') {
-        Json::error('Pengajuan ini tidak sedang menunggu persetujuan Leader', 422);
+        Json::error('Pengajuan ini tidak sedang menunggu persetujuan Head/Atasan Divisi', 422);
     }
     $db->run(
         'UPDATE resign_requests
@@ -499,7 +527,7 @@ if ($action === 'leader_review') {
     Json::ok(
         $status === 'pending'
             ? 'Pengajuan diteruskan ke HR'
-            : 'Pengajuan resign ditolak Leader',
+            : 'Pengajuan resign ditolak Head/Atasan Divisi',
         array('data' => array('id' => $id, 'status' => $status))
     );
 }

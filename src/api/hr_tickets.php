@@ -20,7 +20,7 @@ $companyId = Auth::companyId();
 $companyKeyValue = (int)$companyId;
 $userId = (int)Auth::userId();
 $employeeId = (int)(Auth::employeeId() ?? 0);
-// Hanya HR/Admin yang boleh melihat seluruh tiket. SLT (Leader) adalah
+// Hanya HR/Admin yang boleh melihat seluruh tiket. Head/Atasan Divisi adalah
 // pemohon, jadi hanya melihat tiket miliknya sendiri.
 $isHr = Auth::isHr();
 $pdo = DBConnection::pdo();

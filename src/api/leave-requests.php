@@ -100,7 +100,7 @@ if ($method === 'POST') {
         }
         $leaderUserId = isset($body['leader_user_id']) ? (int)$body['leader_user_id'] : 0;
         if ($leaderUserId > 0 && $leaderUserId === (int)$user['id']) {
-            Json::error('Tidak dapat memilih diri sendiri sebagai Leader persetujuan', 422);
+            Json::error('Tidak dapat memilih diri sendiri sebagai pemberi persetujuan', 422);
         }
         try {
             $row = $service->createRequest(

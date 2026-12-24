@@ -20,7 +20,10 @@ $method = $_SERVER['REQUEST_METHOD'];
 $companyId = Auth::companyId();
 
 if ($method === 'GET') {
-    $leaders = $service->listLeaders($companyId);
+    // mine=1: hanya head divisi pemohon sendiri, untuk formulir pengajuan.
+    $leaders = !empty($_GET['mine']) && (string)$_GET['mine'] === '1'
+        ? $service->approversForEmployee(isset($user['employee_id']) ? (int)$user['employee_id'] : 0, $companyId)
+        : $service->listLeaders($companyId);
     $data = array('leaders' => $leaders, 'data' => $leaders);
     if (!empty($_GET['eligible']) && (string)$_GET['eligible'] === '1' && Auth::isHr()) {
         $data['eligible_users'] = $service->listEligibleUsers($companyId);
@@ -49,16 +52,16 @@ if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
                 Json::error('id atau user_id wajib diisi', 400);
             }
             $service->removeLeader($target, $companyId, $byUserId);
-            Json::ok('Head Divisi berhasil dihapus');
+            Json::ok('Head/Atasan Divisi berhasil dihapus');
         }
 
         if ($action === 'update_slt' || $action === 'edit_slt') {
             $leaderId = isset($body['id']) ? (int)$body['id'] : (isset($body['leader_id']) ? (int)$body['leader_id'] : 0);
             if ($leaderId <= 0) {
-                Json::error('id Head Divisi wajib diisi', 422);
+                Json::error('id Head/Atasan Divisi wajib diisi', 422);
             }
             $updated = $service->updateLeader($leaderId, $body, $companyId);
-            Json::ok('Data Head Divisi berhasil diperbarui', array('data' => $updated));
+            Json::ok('Data Head/Atasan Divisi berhasil diperbarui', array('data' => $updated));
         }
 
         $targetUserId = isset($body['user_id']) ? (int)$body['user_id'] : 0;
@@ -71,7 +74,7 @@ if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
             // default dari employees.jabatan akan di-resolve di service
             $jabatan = isset($body['position']) ? trim((string)$body['position']) : '';
         }
-        Json::ok('Head Divisi berhasil ditambahkan', array(
+        Json::ok('Head/Atasan Divisi berhasil ditambahkan', array(
             'data' => $service->addLeader($targetUserId, (int)$hr['id'], $keterangan, $jabatan, $companyId)
         ));
     } catch (InvalidArgumentException $e) {
@@ -79,7 +82,7 @@ if ($method === 'POST' || $method === 'DELETE' || $method === 'PUT') {
     } catch (RuntimeException $e) {
         Json::error($e->getMessage(), (int)$e->getCode() === 409 ? 409 : 500);
     } catch (Exception $e) {
-        Json::error('Gagal mengelola data Leader', 500);
+        Json::error('Gagal mengelola data Head/Atasan Divisi', 500);
     }
 }
 
